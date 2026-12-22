@@ -177,17 +177,30 @@ async function openDocumentEditor(initialPage=1){
     if (state.current !== note || state.account?.id !== account) return;
     const savedPages = new Map();
     const savedLines = new Map();
+    const pageLayouts = note.board.documentLayout?.source === attachment.url ? note.board.documentLayout.pages : {};
+    const savedLayouts = new Map(Object.entries(pageLayouts || {}).map(([page, blocks]) => [Number(page), blocks]));
     for (const block of blockList(note).filter(block => block.documentPage === true && block.page)) {
       savedPages.set(block.page, [savedPages.get(block.page), block.body].filter(Boolean).join('\n\n'));
       if (Array.isArray(block.documentLines)) savedLines.set(block.page, block.documentLines);
     }
     await openDocument({
-      dialog: $('document-dialog'), attachment, title: note.title, initialPage, savedPages, savedLines, canRecognize: state.ai,
-      requestRecognition: (image, signal) => api(endpoint(note.id)+'/transcribe', {
-        method: 'POST', headers: {'content-type': image.type, 'x-astra-region-kind': 'page'},
+      dialog: $('document-dialog'), attachment, title: note.title, initialPage, savedPages, savedLines, savedLayouts, canRecognize: state.ai,
+      requestRecognition: (image, signal, kind='page') => api(endpoint(note.id)+'/transcribe', {
+        method: 'POST', headers: {'content-type': image.type, 'x-astra-region-kind': kind},
         body: image, signal,
       }),
-      async apply(page,bodies,lines) {
+      async editDrawing(block,capture,apply) {
+        const {openFigure} = await import('/figure-tools.js');
+        if (note !== state.current || state.account?.id !== account || note.attachment?.url !== attachment.url) {
+          throw new Error('원본이나 계정이 바뀌었어요. 문서를 다시 열어 주세요.');
+        }
+        await openFigure({
+          dialog: $('figure-dialog'), mode: block.drawing ? 'edit' : 'lines', note, account, capture, apply,
+          block: {title: block.body || '문서 그림', figure: block.drawing},
+          refreshSession: () => api('/api/session'),
+        });
+      },
+      async apply(page,bodies,lines,layout) {
         if (state.current !== note || state.account?.id !== account || note.attachment?.url !== attachment.url) {
           throw new Error('원본이나 계정이 바뀌었어요. 문서를 다시 열어 주세요.');
         }
@@ -202,10 +215,15 @@ async function openDocumentEditor(initialPage=1){
           ...(!index && lines.length ? {documentLines: lines} : {}),
         }));
         retained.splice(position < 0 ? retained.length : position, 0, ...entries);
-        if (retained.length > 100 || JSON.stringify({...note.board, sourceBlocks: retained}).length > 750000) {
+        const nextBoard = {...note.board, sourceBlocks: retained};
+        if (layout) {
+          const prior = note.board.documentLayout?.source === attachment.url ? note.board.documentLayout.pages : {};
+          nextBoard.documentLayout = {source: attachment.url, pages: {...prior, [page]: layout}};
+        }
+        if (retained.length > 100 || JSON.stringify(nextBoard).length > 750000) {
           throw new Error('이 노트의 구역이 가득 찼어요. Markdown으로 저장하거나 문서를 노트에 나눠 넣어 주세요.');
         }
-        note.board.sourceBlocks = retained;
+        note.board = nextBoard;
         dirty();
         if (state.tab === 'source') sourceLinks.render();
         if (state.tab === 'read') renderReading();
@@ -722,7 +740,9 @@ function exportNote(){
 }
 async function upload(file){
   if(!file||!state.current||state.busy)return;
-  if(file.size>8_000_000){notify('파일은 8MB까지 올릴 수 있어요.');return;}
+  if(file.size>8_000_000&&(!useSupabase||file.type!=='application/pdf')){
+    notify('파일은 8MB까지 올릴 수 있어요.');$('file-input').value='';return;
+  }
   const note=state.current;
   if(note.attachment&&blockList(note).some(block=>block.page!==null)
       &&!window.confirm('기존 블록의 위치 연결을 해제하고 새 원본을 올릴까요?')){
@@ -731,6 +751,12 @@ async function upload(file){
   if(!await save())return;
   state.busy=true;status('업로드 중…');
   try{
+    if(file.size>8_000_000){
+      status('PDF 압축 중…');
+      const {compactPdf}=await import('/pdf-compact.js');
+      file=await compactPdf(file);
+      status('업로드 중…');
+    }
     const data=useSupabase?await uploadToSupabase(file):await api(endpoint()+'/file',{method:'PUT',headers:{'content-type':file.type||'application/octet-stream','x-file-name':encodeURIComponent(file.name)},body:file});
     window.AstraSourceLinks.detachSourceReferences(note);
     updatedNote(data,false);renderOriginal();

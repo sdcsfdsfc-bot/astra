@@ -22,4 +22,5 @@ const sample = {
 await mkdir('dist/server', {recursive:true});
 await copyFile('worker/board.js', 'dist/server/board.js');
 await copyFile('worker/region.js', 'dist/server/region.js');
+await copyFile('worker/layout.js', 'dist/server/layout.js');
 await writeFile('dist/server/index.js', 'const ASSETS = '+JSON.stringify(packed)+';\nconst SAMPLE = '+JSON.stringify(sample)+';\n'+await readFile('worker/index.js','utf8'));

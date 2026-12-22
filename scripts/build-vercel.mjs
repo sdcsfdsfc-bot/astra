@@ -14,6 +14,10 @@ await Promise.all([
   copyFile('web/figure-geometry.js', target + '/figure-geometry.js'),
   copyFile('web/document-editor.js', target + '/document-editor.js'),
   copyFile('web/document-formats.js', target + '/document-formats.js'),
+  copyFile('web/pdf-layout.js', target + '/pdf-layout.js'),
+  copyFile('web/layout-editor.js', target + '/layout-editor.js'),
+  copyFile('worker/layout.js', target + '/layout-model.js'),
+  copyFile('web/pdf-compact.js', target + '/pdf-compact.js'),
   copyFile('web/read.html', target + '/read.html'),
   copyFile('web/public-reader.js', target + '/public-reader.js'),
   copyFile('web/public-reader.css', target + '/public-reader.css'),
@@ -38,12 +42,21 @@ await build({
   legalComments: 'external',
 });
 await cp('node_modules/@excalidraw/excalidraw/dist/prod/fonts', target + '/figure-editor/fonts', {recursive: true});
+await build({
+  entryPoints: ['web/pdf-upload-worker.js'],
+  outfile: target + '/pdf-upload-worker.js',
+  bundle: true,
+  format: 'esm',
+  minify: true,
+  legalComments: 'external',
+});
 
 const pdfjs = 'node_modules/pdfjs-dist';
 const pdfTarget = target + '/pdf';
 await mkdir(pdfTarget, {recursive: true});
 await Promise.all([
   copyFile(pdfjs + '/LICENSE', pdfTarget + '/LICENSE.txt'),
+  copyFile('node_modules/pdf-lib/LICENSE.md', pdfTarget + '/PDF-LIB-LICENSE.md'),
   ...['pdf.mjs', 'pdf.worker.mjs'].map(name => copyFile(pdfjs + '/build/' + name, pdfTarget + '/' + name)),
   ...['cmaps', 'standard_fonts'].map(name => cp(pdfjs + '/' + name, pdfTarget + '/' + name, {recursive: true})),
 ]);

@@ -116,6 +116,19 @@ test('PDF recognition sends only the selected page image and leaves the source a
   assert.equal(row.revision, 9);
 });
 
+test('PDF layout keeps the model rectangle and rejects malformed geometry', async t => {
+  const {state, row, originals, requests, call, notes} = fixture(t, 'supabase');
+  row.attachment_type = 'application/pdf';
+  state.response = JSON.stringify({blocks: [{kind: 'math', box: [100, 250, 400, 500], body: 'y=x^2'}]});
+  const answer = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.equal(answer.status, 200);
+  assert.deepEqual(await answer.json(), {blocks: [{kind: 'math', body: 'y=x^2', rect: {x: .1, y: .25, w: .3, h: .25}}]});
+  assert.equal(originals.length, 0);
+  assert.match(requests[0].input[0].content[0].text, /original|labels/);
+  state.response = JSON.stringify({blocks: [{kind: 'figure', box: [100, 250, 1200, 500], body: 'plot'}]});
+  assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 422);
+});
+
 for (const runtime of ['supabase', 'cloudflare']) {
   test(runtime + ' sends only bounded selected regions and keeps no-body transcription working', async t => {
     const {state, originals, requests, call, notes} = fixture(t, runtime);

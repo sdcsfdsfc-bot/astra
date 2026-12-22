@@ -1,3 +1,5 @@
+import {validDocumentLayout} from './layout.js';
+
 function validSourceBlocks(blocks) {
   if (blocks === undefined) return true;
   if (!Array.isArray(blocks) || blocks.length > 100) return false;
@@ -19,7 +21,7 @@ function validSourceBlocks(blocks) {
 
 export function validBoard(b) {
   if (!b || !Array.isArray(b.cards) || !Array.isArray(b.edges) || !Array.isArray(b.strokes)) return false;
-  if (!validSourceBlocks(b.sourceBlocks)) return false;
+  if (!validSourceBlocks(b.sourceBlocks) || !validDocumentLayout(b.documentLayout)) return false;
   const coords=(point)=>Array.isArray(point) && point.length===2 && point.every(Number.isFinite);
   const ids = new Set(b.cards.map(c=>c?.id));
   return b.cards.length<=100 && ids.size===b.cards.length && b.edges.length<=250 && b.strokes.length<=300 &&

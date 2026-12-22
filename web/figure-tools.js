@@ -92,7 +92,7 @@ function loadEditor() {
   return editorPromise;
 }
 
-export async function openFigure({dialog, mode, note, block, account, refreshSession, apply}) {
+export async function openFigure({dialog, mode, note, block, account, refreshSession, apply, capture}) {
   const title = dialog.querySelector('h2');
   const help = dialog.querySelector('.figure-help');
   const stage = dialog.querySelector('.figure-stage');
@@ -105,7 +105,7 @@ export async function openFigure({dialog, mode, note, block, account, refreshSes
   let idleMessage = '';
   const settings = new AbortController();
   const {signal} = settings;
-  const crop = async () => original ??= await window.AstraSourceDraft.crop(attachment, rect);
+  const crop = async () => original ??= await (capture ? capture() : window.AstraSourceDraft.crop(attachment, rect));
 
   if (dialog.open) return;
   title.textContent = titles[mode];

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
 import {extname, resolve, sep} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
 
 const site = resolve('dist/vercel');
@@ -21,6 +22,7 @@ const types = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'tex
 const errors = [];
 let visionBytes = 0;
 let visionShape;
+let layoutRequests = 0;
 
 function jpegShape(image) {
   for (let offset = 2; offset + 8 < image.length;) {
@@ -39,10 +41,11 @@ function samplePdf() {
     '<< /Type /Catalog /Pages 2 0 R >>',
     '<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] >>',
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 650] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
-    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 650] /Resources << >> /Contents 7 0 R >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 650] /Resources << >> /Contents 7 0 R /Annots [8 0 R] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     stream('BT /F1 30 Tf 40 540 Td (CALCULUS NOTES) Tj 0 -52 Td (Lecture transcript) Tj ET'),
-    stream('0.1 0.1 0.1 RG 2 w 30 35 m 118 194 l 190 160 l S'),
+    stream('0.02 0.08 0.9 RG 3 w 30 180 m 110 350 l 190 180 l h S'),
+    '<< /Type /Annot /Subtype /Ink /Rect [255 350 342 390] /InkList [[257 356 265 382 277 355 297 383 316 358 336 380]] /C [0 0 0] /BS << /W 2 >> >>',
   ];
   let content = '%PDF-1.4\n';
   const offsets = [0];
@@ -82,14 +85,24 @@ const server = createServer(async (request, response) => {
       return send(note);
     }
     if (route === 'notes/pdftest/transcribe' && request.method === 'POST') {
-      assert.equal(request.headers['x-astra-region-kind'], 'page');
+      const kind = request.headers['x-astra-region-kind'];
+      assert.ok(kind === 'page' || kind === 'layout');
       assert.equal(request.headers['content-type'], 'image/jpeg');
       const image = await bytes(request);
       assert.deepEqual(image.subarray(0, 3), Buffer.from([255, 216, 255]));
       assert.ok(image.length < 2_000_000);
+      if (kind === 'layout') {
+        layoutRequests++;
+        return send({blocks: [{kind: 'math', body: 'P_2(x)=x^2',
+          rect: {x: .47, y: .36, w: .25, h: .12}}]});
+      }
       visionBytes = image.length;
       visionShape = jpegShape(image);
       return send({body: pageDraft});
+    }
+    if (url.pathname === '/api/figure_extract') {
+      assert.ok((await bytes(request)).length > 0);
+      return send({nodes: [], edges: [{points: [[8, 80], [55, 10], [120, 80]], end: true}]});
     }
     const file = resolve(site, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
     if (!file.startsWith(site + sep)) { response.writeHead(404).end(); return; }
@@ -114,8 +127,30 @@ try {
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
   page.on('dialog', confirmation => confirmation.accept());
-  const origin = 'http://127.0.0.1:' + server.address().port;
+  const fixture = 'http://127.0.0.1:' + server.address().port;
+  const origin = process.env.ASTRA_LIVE_ORIGIN || fixture;
+  if (origin !== fixture) {
+    let ready = false;
+    for (let i = 0; i < 36; i++) {
+      const result = await fetch(origin + '/layout-editor.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
+      if (result?.ok && (await result.text()).includes('createLayoutEditor')) { ready = true; break; }
+      await delay(5000);
+    }
+    assert.ok(ready, 'The new layout editor was not served by the production domain.');
+    await context.route(url => url.origin === origin && ['/api/astra','/api/figure_extract'].includes(url.pathname), async route => {
+      const remote = new URL(route.request().url());
+      const local = await route.fetch({url: fixture + remote.pathname + remote.search});
+      await route.fulfill({response: local});
+    });
+  }
   await page.goto(origin);
+  const compacted = await page.evaluate(async () => {
+    const {compactPdf} = await import('/pdf-compact.js');
+    const pdf = await (await fetch('/api/astra?route=notes%2Fpdftest%2Ffile')).arrayBuffer();
+    const large = new File([pdf, '\n%', 'x'.repeat(8_100_000)], 'large.pdf', {type: 'application/pdf'});
+    return (await compactPdf(large)).size;
+  });
+  assert.ok(compacted > 100 && compacted < 8_000_000);
   await page.getByRole('button', {name: '문서 전사', exact: true}).click();
   const dialog = page.getByRole('dialog', {name: '문서 전사'});
   const field = dialog.getByRole('textbox', {name: '이 쪽의 전사 내용'});
@@ -171,12 +206,38 @@ try {
   ]);
   const markdown = await readFile(await exported.path(), 'utf8');
   assert.match(markdown, /^## 1쪽\n\nPAGE로 고친 글자\n\n## 2쪽\n\n수식 \$y=x\^2\$/);
+  await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
+  await dialog.getByRole('button', {name: '배치 자동 전사', exact: true}).click();
+  await waitStatus('배치 전사 초안을 만들었어요.');
+  assert.equal(layoutRequests, 1);
+  const layoutMath = dialog.locator('.doc-layout-math');
+  const layoutFigure = dialog.locator('.doc-layout-figure');
+  await layoutMath.locator('.katex').waitFor();
+  await layoutFigure.locator('canvas').waitFor();
+  await layoutMath.click();
+  await dialog.getByLabel('블록 내용').fill('P_2(x)=\\frac{3x^2-1}{2}');
+  await dialog.getByRole('button', {name: '블록 적용', exact: true}).click();
+  await layoutFigure.click();
+  await dialog.getByRole('button', {name: '편집 가능한 선으로', exact: true}).click();
+  const figureEditor = page.locator('#figure-dialog');
+  await figureEditor.locator('.excalidraw canvas').first().waitFor();
+  await figureEditor.getByRole('button', {name: '노트에 넣기', exact: true}).click();
+  await layoutFigure.locator('img').waitFor();
+  await dialog.getByRole('button', {name: '이 쪽 저장'}).click();
+  await waitStatus('2쪽 전사를 노트에 저장했어요.');
+  const stored = note.board.documentLayout.pages[2];
+  assert.equal(stored.find(block => block.kind === 'math').body, 'P_2(x)=\\frac{3x^2-1}{2}');
+  assert.equal(stored.find(block => block.kind === 'figure').drawing.elements[0].type, 'arrow');
   await dialog.getByRole('button', {name: '닫기', exact: true}).click();
   await page.reload();
+  await page.getByRole('button', {name: '문서 전사', exact: true}).click();
+  await dialog.getByRole('button', {name: '다음 쪽'}).click();
+  await dialog.locator('.doc-layout-figure img').waitFor();
+  await dialog.getByRole('button', {name: '닫기', exact: true}).click();
   await page.getByRole('tab', {name: '읽기'}).click();
   await page.locator('#reading-document').getByText('PAGE로 고친 글자', {exact: true}).waitFor();
   assert.deepEqual(errors, []);
-  console.log('Document editor verified for local PDF text, actual browser OCR, PAGE import, page-only image requests, math preview and persistence.');
+  console.log('Document editor verified at ' + origin + ' for PDF compression, layout math and figures, Excalidraw, reloading, browser OCR and Markdown export.');
 } finally {
   await browser.close();
   await new Promise(resolve => server.close(resolve));

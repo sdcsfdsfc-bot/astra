@@ -59,6 +59,11 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run build:vercel && node scripts/verify-lecture-browser.mjs
       - run: node scripts/verify-document-browser.mjs
+      - name: Check the deployed document editor with a synthetic PDF
+        if: github.event_name == 'push'
+        env:
+          ASTRA_LIVE_ORIGIN: https://astra-two-xi.vercel.app
+        run: node scripts/verify-document-browser.mjs
   figure-recognition:
     runs-on: ubuntu-latest
     timeout-minutes: 8

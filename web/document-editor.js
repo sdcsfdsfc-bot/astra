@@ -1,4 +1,6 @@
 import {lineRect, pageSections, readPageXml, textFromPdf} from './document-formats.js';
+import {extractPdfLayout, layoutMarkdown, mergeRecognizedLayout} from './pdf-layout.js';
+import {createLayoutEditor} from './layout-editor.js';
 
 const pdfType = 'application/pdf';
 const fullPage = {x: 0, y: 0, w: 1, h: 1};
@@ -49,7 +51,7 @@ function saveMarkdown(title, label, body) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function openDocument({dialog, attachment, title, initialPage, savedPages, savedLines, canRecognize, requestRecognition, apply}) {
+export async function openDocument({dialog, attachment, title, initialPage, savedPages, savedLines, savedLayouts, canRecognize, requestRecognition, editDrawing, apply}) {
   if (dialog.open) return;
   const field = id => dialog.querySelector('[data-doc="' + id + '"]');
   const headings = field('title'), canvas = field('canvas'), overlay = field('overlay'), pick = field('pick');
@@ -62,36 +64,55 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   const warning = field('uncertain'), warningCount = field('uncertain-count');
   const range = field('range'), firstPage = field('first'), lastPage = field('last'), method = field('method');
   const convertRange = field('convert'), stop = field('stop'), exportAll = field('export-all');
-  const regions = new Map(), drafts = new Map(savedPages);
+  const layoutStart = field('layout'), layoutToggle = field('layout-toggle'), composition = field('layout-composition');
+  const regions = new Map(), drafts = new Map(savedPages), layouts = new Map(savedLayouts);
   const references = new Map(savedLines);
   const scope = new AbortController();
   const {signal} = scope;
   const pdf = attachment.type === pdfType;
   let loadingTask, document, pdfPage, photoUrl, first, picking, imageSource, renderTask, ocr;
   let count = 0, page = 1, busy = true;
-  let batching = false, stopRequested = false;
+  let batching = false, stopRequested = false, composing = false;
 
   const listen = (node, event, fn) => node.addEventListener(event, fn, {signal});
   const setMessage = message => { status.textContent = message; };
+  const isDirty = number => (drafts.get(number) || '') !== (savedPages.get(number) || '')
+    || layouts.get(number) !== savedLayouts.get(number);
+  const layoutEditor = createLayoutEditor({
+    root: composition, original: canvas, canRecognize, signal,
+    onChange(blocks) {
+      layouts.set(page, blocks);
+      editor.value = layoutMarkdown(blocks);
+      drafts.set(page, editor.value);
+      refresh();
+    },
+    showSource: rect => revealSource(rect, true),
+    readBlock: rect => work(() => readHandwriting(rect)),
+    editDrawing: editDrawing && ((block, update) => editDrawing(block, async () => (await captureRecognition(block.source)).image, update)),
+  });
+
   const usePreview = enabled => {
     renderButton.setAttribute('aria-pressed', String(enabled));
-    editor.hidden = enabled;
-    preview.hidden = !enabled;
-    if (enabled) window.AstraMarkup.render(preview, editor.value);
+    editor.hidden = composing || enabled;
+    preview.hidden = composing || !enabled;
+    if (enabled && !composing) window.AstraMarkup.render(preview, editor.value);
   };
   const currentText = () => drafts.get(page) || '';
   const refresh = () => {
     previous.disabled = busy || page <= 1;
     next.disabled = busy || page >= count;
     number.disabled = busy || count <= 1;
-    takeText.hidden = !pdf;
+    const hasLayout = layouts.has(page);
+    takeText.hidden = !pdf || hasLayout;
     takeText.disabled = busy || !pdfPage;
+    printed.hidden = recognize.hidden = field('import').hidden = hasLayout;
     recognize.disabled = busy || !canRecognize || !count;
     pick.disabled = busy || !count;
     printed.disabled = busy || !count;
     xml.disabled = busy || !count;
     editor.disabled = busy || !count;
-    confirm.disabled = busy || !count || currentText() === (savedPages.get(page) || '');
+    editor.readOnly = hasLayout;
+    confirm.disabled = busy || !count || !isDirty(page);
     download.disabled = busy || !currentText().trim();
     range.hidden = !pdf || count < 2;
     firstPage.max = lastPage.max = String(count || 1);
@@ -100,13 +121,24 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     stop.hidden = !batching;
     exportAll.disabled = busy || ![...drafts.values()].some(text => text.trim());
     const uncertain = currentText().match(/\[판독 확인\]/g)?.length || 0;
-    warning.disabled = !uncertain || busy;
+    warning.disabled = !uncertain || busy || composing;
     warningCount.textContent = uncertain ? '판독 확인 ' + uncertain + '곳' : '';
     savedStatus.textContent = savedPages.has(page) ? (confirm.disabled ? '저장한 전사' : '수정 중')
       : currentText() ? '검토 중인 초안' : '';
     number.value = String(page);
     number.max = String(count || 1);
     field('count').textContent = count ? '/ ' + count + '쪽' : '';
+    layoutStart.disabled = busy || !count;
+    layoutStart.textContent = hasLayout ? '배치 전사 다시 만들기' : '배치 자동 전사';
+    layoutToggle.hidden = !hasLayout;
+    layoutToggle.disabled = busy;
+    layoutToggle.textContent = composing ? '글 목록 보기' : '배치 편집';
+    renderButton.hidden = composing;
+    field('guide').textContent = composing
+      ? '원본이나 초안에서 블록을 눌러 내용을 고치세요. 선택한 블록은 끌어 옮길 수 있어요.'
+      : canRecognize
+        ? '배치 전사는 현재 쪽 이미지를 연결된 AI에 보내요. 인쇄 OCR은 이 브라우저에서 처리해요.'
+        : 'PDF의 글과 그림 위치를 찾고, 판독이 필요한 펜 획은 원본 구역으로 보여줘요.';
   };
 
   function positionOverlay(control, rect) {
@@ -123,6 +155,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     positionOverlay(overlay, region);
     pick.setAttribute('aria-pressed', String(Boolean(region)));
     pick.textContent = region ? '쪽 전체로' : '구역 선택';
+    layoutEditor.selection(region ?? null);
   }
 
   function matchingLines() {
@@ -136,16 +169,20 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     });
   }
 
-  function highlightSelection() {
-    if (picking) return;
-    const line = matchingLines().find(({start, end}) => start <= editor.selectionStart && editor.selectionStart < end);
-    positionOverlay(highlight, line?.rect);
-    if (line) {
+  function revealSource(rect, scroll) {
+    positionOverlay(highlight, rect);
+    if (rect && scroll) {
       const paper = canvas.closest('.doc-paper');
       const visible = paper.getBoundingClientRect();
       const marker = highlight.getBoundingClientRect();
       if (marker.top < visible.top || marker.bottom > visible.bottom) paper.scrollTop += marker.top - visible.top - 24;
     }
+  }
+
+  function highlightSelection() {
+    if (picking) return;
+    const line = matchingLines().find(({start, end}) => start <= editor.selectionStart && editor.selectionStart < end);
+    revealSource(line?.rect, true);
   }
 
   function stopPicking() {
@@ -158,19 +195,29 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   async function work(operation) {
     if (busy || signal.aborted) return;
     busy = true;
+    layoutEditor.busy(true);
     refresh();
     dialog.setAttribute('aria-busy', 'true');
     try {
-      await operation();
+      return await operation();
     } catch (error) {
       if (!signal.aborted) setMessage(error.message || '작업을 마치지 못했어요. 다시 시도해 주세요.');
     } finally {
       busy = false;
       if (!signal.aborted) {
         dialog.removeAttribute('aria-busy');
+        layoutEditor.busy(false);
         refresh();
       }
     }
+  }
+
+  function showLayout(enabled) {
+    composing = enabled;
+    composition.hidden = !enabled;
+    layoutEditor.show(enabled ? layouts.get(page) : []);
+    usePreview(false);
+    refresh();
   }
 
   async function showPage(target) {
@@ -198,11 +245,8 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     page = target;
     editor.value = currentText();
     positionOverlay(highlight, null);
-    field('guide').textContent = canRecognize
-      ? '인쇄 글자는 이 브라우저에서 처리해요. 손글씨·수식 인식은 선택한 쪽이나 구역을 연결된 AI에 전송해요.'
-      : '인쇄 글자는 이 브라우저에서 읽어요. 손글씨는 AI 모델을 연결하거나 eScriptorium의 PAGE XML을 가져올 수 있어요.';
     placeRegion();
-    usePreview(!preview.hidden);
+    showLayout(layouts.has(page));
     refresh();
     setMessage('');
   }
@@ -240,8 +284,44 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   }
 
   function mayClose() {
-    return ![...drafts].some(([key, value]) => value !== (savedPages.get(key) || ''))
+    return ![...drafts.keys()].some(isDirty)
       || window.confirm('아직 저장하지 않은 쪽이 있어요. 전사 화면을 닫을까요?');
+  }
+
+  async function readLayout() {
+    let local;
+    if (pdfPage) {
+      const viewport = pdfPage.getViewport({scale: 1});
+      const thumbnail = pdfPage.getViewport({scale: Math.min(1.1, 610 / viewport.width)});
+      const raster = window.document.createElement('canvas');
+      raster.width = Math.ceil(thumbnail.width);
+      raster.height = Math.ceil(thumbnail.height);
+      const context = raster.getContext('2d', {alpha: false, willReadFrequently: true});
+      const [text, annotations] = await Promise.all([
+        pdfPage.getTextContent(), pdfPage.getAnnotations(),
+        pdfPage.render({canvas: raster, canvasContext: context, viewport: thumbnail, annotationMode: 0}).promise,
+      ]);
+      local = extractPdfLayout(viewport, text.items, annotations, context.getImageData(0, 0, raster.width, raster.height));
+      raster.width = raster.height = 1;
+    } else {
+      local = [{kind: 'ink', body: '', id: crypto.randomUUID(), rect: fullPage, source: fullPage}];
+    }
+    if (!canRecognize || signal.aborted) return {blocks: local, recognized: false, providerFailed: false};
+    try {
+      setMessage('배치와 손글씨·수식을 읽는 중…');
+      const {image} = await captureRecognition();
+      const {blocks} = await requestRecognition(image, signal, 'layout');
+      return {blocks: mergeRecognizedLayout(local, blocks), recognized: true, providerFailed: false};
+    } catch {
+      return {blocks: local, recognized: false, providerFailed: true};
+    }
+  }
+
+  function setLayout(blocks) {
+    const text = layoutMarkdown(blocks);
+    setText(text);
+    layouts.set(page, blocks);
+    showLayout(true);
   }
 
   headings.textContent = attachment.name || title;
@@ -251,6 +331,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   setMessage('원본을 여는 중…');
   overlay.hidden = true;
   highlight.hidden = true;
+  composition.hidden = true;
   dialog.showModal();
   refresh();
   listen(close, 'click', () => { if (mayClose()) dialog.close(); });
@@ -275,6 +356,18 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   listen(editor, 'click', highlightSelection);
   listen(editor, 'keyup', highlightSelection);
   listen(renderButton, 'click', () => usePreview(preview.hidden));
+  listen(layoutToggle, 'click', () => showLayout(!composing));
+  listen(layoutStart, 'click', () => work(async () => {
+    if (currentText().trim() && !window.confirm('현재 초안을 새 배치 전사로 바꿀까요?')) return;
+    setMessage('원본 쪽의 글과 그림 위치를 찾는 중…');
+    const {blocks, recognized, providerFailed} = await readLayout();
+    if (signal.aborted) return;
+    setLayout(blocks);
+    const pending = blocks.filter(block => block.kind === 'ink').length;
+    const detail = pending ? ' 판독 대기 ' + pending + '곳은 원본으로 남겼어요.' : '';
+    setMessage((recognized ? '배치 전사 초안을 만들었어요.' : providerFailed
+      ? '손글씨 모델 응답을 적용하지 못했어요. 원본에서 찾은 배치를 표시했어요.' : '원본에서 찾은 배치를 표시했어요.') + detail);
+  }));
   listen(warning, 'click', () => {
     usePreview(false);
     const marker = '[판독 확인]';
@@ -308,6 +401,10 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     const rect = canvas.getBoundingClientRect();
     const point = {x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height};
     if (!picking) {
+      if (composing) {
+        layoutEditor.pick(point);
+        return;
+      }
       const hit = matchingLines().find(({rect}) => point.x >= rect.x && point.x <= rect.x + rect.w
         && point.y >= rect.y && point.y <= rect.y + rect.h);
       if (hit) {
@@ -399,7 +496,8 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
     const selected = method.value;
     if (selected === 'vision' && !canRecognize) return;
-    if (selected === 'vision' && !window.confirm('선택한 범위의 쪽 이미지를 AI에 한 장씩 보내 전사할까요?')) return;
+    if ((selected === 'vision' || selected === 'layout' && canRecognize)
+        && !window.confirm('선택한 범위의 쪽 이미지를 AI에 한 장씩 보내 전사할까요?')) return;
     let converted = 0, skipped = 0;
     const unread = [];
     batching = true;
@@ -412,6 +510,14 @@ export async function openDocument({dialog, attachment, title, initialPage, save
           await showPage(index);
           if (signal.aborted) break;
           setMessage(index + '쪽을 읽는 중… (마지막 ' + until + '쪽)');
+          if (selected === 'layout') {
+            const {blocks} = await readLayout();
+            if (!signal.aborted) {
+              setLayout(blocks);
+              converted++;
+            }
+            continue;
+          }
           const {body, lines} = selected === 'vision' ? {body: await readHandwriting(), lines: []}
             : selected === 'printed' ? await readPrinted() : {body: textFromPdf((await pdfPage.getTextContent()).items), lines: []};
           if (!signal.aborted && body.trim()) {
@@ -444,10 +550,11 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     const body = currentText().trim();
     if (!body) throw new Error('저장할 글을 입력해 주세요.');
     const lines = (references.get(page) || []).filter(({text}) => text.length <= 1000 && body.includes(text)).slice(0, 240);
-    await apply(page, pageSections(body), lines);
+    await apply(page, pageSections(body), lines, layouts.get(page));
     if (signal.aborted) return;
     drafts.set(page, body);
     savedPages.set(page, body);
+    if (layouts.has(page)) savedLayouts.set(page, layouts.get(page));
     editor.value = body;
     setMessage(page + '쪽 전사를 노트에 저장했어요.');
   }));
@@ -460,7 +567,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       if (signal.aborted) return;
       pdfjs.GlobalWorkerOptions.workerSrc = '/pdf/pdf.worker.mjs';
       loadingTask = pdfjs.getDocument({
-        data: new Uint8Array(await original.arrayBuffer()), isEvalSupported: false, enableXfa: false, useWasm: false,
+        data: new Uint8Array(await original.arrayBuffer()), isEvalSupported: false, enableXfa: false, useWasm: false, verbosity: 0,
         canvasMaxAreaInBytes: 64_000_000, cMapUrl: '/pdf/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf/standard_fonts/',
       });
       document = await loadingTask.promise;
@@ -474,7 +581,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
     firstPage.value = '1';
     lastPage.value = String(count);
-    method.value = 'text';
+    method.value = 'layout';
     range.open = false;
     if (!signal.aborted) await showPage(Math.min(count, initialPage || 1));
   } catch (error) {

@@ -117,7 +117,7 @@ async function transcribe(request, env, requestSupabase, row) {
   }
   const region = await selectedRegion(request);
   if (region instanceof Response) return region;
-  if (pdf && region?.kind !== 'page') return failure(415, '필기 문서에서 전사할 쪽을 선택해 주세요.');
+  if (pdf && region?.kind !== 'page' && region?.kind !== 'layout') return failure(415, '필기 문서에서 전사할 쪽을 선택해 주세요.');
   if (region) return requestTranscription(env, region);
   const file=row.attachment_key && await requestSupabase(STORAGE + '/' + BUCKET + '/' + row.attachment_key);
   if(row.attachment_key && !file.ok) return failure(404,'필기 이미지를 찾을 수 없어요.');
