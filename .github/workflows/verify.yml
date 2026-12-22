@@ -81,8 +81,12 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
       - run: python -m pip install uv
       - run: |
           mkdir -p .vercel
           echo '{"projectId":"prj_local","orgId":"team_local","settings":{"framework":null,"buildCommand":"npm run build:vercel","outputDirectory":"dist/vercel","nodeVersion":"24.x"}}' > .vercel/project.json
-          npx --yes vercel@latest build --yes
+          npx --yes vercel@69.7.0 build --yes
+          test -n "$(find .vercel/output/functions -name figure_extract.py -type f -print -quit)"
