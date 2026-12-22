@@ -498,6 +498,7 @@ function renderPublication(value){
   $('publication-revoke').hidden=!publication;
   $('publication-submit').textContent=publication?'공개본 갱신':'읽기 링크 만들기';
   $('publication-original').checked=false;
+  updatePublicationPreview();
   if(!publication){
     $('publication-url').value='';
     $('publication-status').textContent='현재 비공개예요.';
@@ -514,22 +515,39 @@ function renderPublication(value){
     ?summary+' 현재 공개본에는 원본이 포함돼 있어요.' : summary;
 }
 
+function updatePublicationPreview(){
+  if(!state.current)return;
+  const url=new URL('/read.html',location.origin);
+  url.searchParams.set('preview',state.current.id);
+  if($('publication-original').checked)url.searchParams.set('original','1');
+  $('publication-preview').href=url.href;
+}
+$('publication-original').addEventListener('change',updatePublicationPreview);
+
 function publicationBusy(pending){
   publicationLoading=pending;
   $('publication-submit').disabled=pending;
   $('publication-revoke').disabled=pending;
   $('publication-original').disabled=pending||!state.current?.attachment;
+  $('publication-preview').setAttribute('aria-disabled',String(pending));
 }
+$('publication-preview').addEventListener('click',event=>{if(publicationLoading)event.preventDefault();});
 
 async function openPublication(){
   if(!useSupabase||publicationLoading)return;
   const note=state.current;
   $('publication-note-title').textContent=note.title;
+  const contents=[];
+  if(note.body.trim())contents.push('전사 본문');
+  if(blockList(note).length)contents.push('연결 블록 '+blockList(note).length+'개');
+  if(note.board.cards.length||note.board.strokes.length)contents.push('풀이 보드');
+  $('publication-contents').textContent=contents.length?'공개할 내용 · '+contents.join(', '):'공개할 내용 · 제목과 과목';
   renderPublication(null);
   $('publication-status').textContent='공개 상태를 불러오는 중…';
   publicationBusy(true);
   publicationDialog.showModal();
   try{
+    await save();
     const data=await api(endpoint(note.id)+'/publication');
     if(state.current===note)renderPublication(data.publication);
   }catch(error){
@@ -580,7 +598,7 @@ function exportNote(){
   const linked=blocks.length?'\n\n## 원본 연결 블록\n\n'+blocks.map((block,index)=>{
     const heading=block.title||'블록 '+(index+1);
     const page=block.page?'\n\n원본 '+block.page+'쪽':'';
-    const body=block.type==='math'&&block.body?'$$\n'+block.body+'\n$$':block.body;
+    const body=block.type==='math'&&block.body?'$$\n'+window.AstraMarkup.mathSource(block.body)+'\n$$':block.body;
     return '### '+heading+page+'\n\n'+body;
   }).join('\n\n'):'';
   const text=n.body.trim()?n.body:'# '+n.title;
@@ -759,7 +777,7 @@ document.addEventListener('click',async ev=>{
     if(aiTarget){
       const {note,block}=aiTarget;
       if(state.current!==note||!blockList(note).includes(block)){$('ai-status').textContent='편집할 구역을 다시 선택해 주세요.';return;}
-      if(block.type==='math')text=text.replace(/^\$\$([\s\S]+)\$\$$/,'$1').trim();
+      if(block.type==='math')text=window.AstraMarkup.mathSource(text);
       if(text.length>4000){$('ai-status').textContent='구역 하나에는 최대 4,000자까지 넣을 수 있어요.';return;}
       block.body=text;
       aiDialog.close();sourceLinks.focusBlock(block.id);dirty();return;

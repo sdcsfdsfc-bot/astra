@@ -100,7 +100,7 @@
   }
 
   function setMathPreview(preview, body) {
-    const tex = body.trim().replace(/^\$\$([\s\S]+)\$\$$/, '$1').replace(/^\$([^$]+)\$$/, '$1');
+    const tex = window.AstraMarkup.mathSource(body);
     preview.replaceChildren();
     if (!tex) {
       preview.textContent = '입력한 수식이 여기에 표시돼요.';

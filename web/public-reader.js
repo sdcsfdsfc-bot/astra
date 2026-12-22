@@ -1,8 +1,10 @@
 'use strict';
 
 const get = id => document.getElementById(id);
-const share = new URLSearchParams(location.search).get('share') || '';
+const params = new URLSearchParams(location.search);
+const share = params.get('share') || '';
 const validShare = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(share);
+const preview = !share && /^[a-z0-9-]{1,55}$/i.test(params.get('preview') || '') ? params.get('preview') : '';
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
 const strokeColors = new Set(['#21614f', '#6a4fa1', '#dd8047']);
 const cardColors = new Set(['mint', 'violet', 'blue', 'sand']);
@@ -24,7 +26,17 @@ function svg(tag, attrs) {
 }
 
 function route(original = false) {
+  if(preview)return '/api/astra?' + new URLSearchParams({route:'notes/' + preview});
   return '/api/astra?' + new URLSearchParams({route: 'public/' + share + (original ? '/original' : '')});
+}
+
+function originalUrl(attachment) {
+  if(!preview)return route(true);
+  if(params.get('original')!=='1'||typeof attachment.url!=='string')return '';
+  const url=new URL(attachment.url,location.origin);
+  if(url.origin!==location.origin)return '';
+  if(preview==='frobenius'&&url.pathname==='/sample/frobenius.png')return url.href;
+  return url.pathname==='/api/astra'&&url.searchParams.get('route')==='notes/'+preview+'/file'?url.href:'';
 }
 
 function renderText(container, body, options) {
@@ -62,7 +74,8 @@ function showOriginal(attachment) {
   const media = get('reader-original-view');
   const type = attachment?.type;
   if (type !== 'application/pdf' && !imageTypes.has(type)) return null;
-  const url = route(true);
+  const url = originalUrl(attachment);
+  if(!url)return null;
   const layout = get('reader-original');
   const link = get('reader-original-link');
   const name = typeof attachment.name === 'string' && attachment.name.trim() ? attachment.name : '필기 원본';
@@ -72,9 +85,8 @@ function showOriginal(attachment) {
   layout.closest('.reader-layout').classList.add('has-original');
 
   if (type === 'application/pdf') {
-    link.textContent = 'PDF 내려받기';
-    link.download = name;
-    link.removeAttribute('target');
+    link.textContent = preview?'PDF 원본 열기':'PDF 내려받기';
+    if(!preview){link.download = name;link.removeAttribute('target');}
     media.append(node('p', 'PDF를 열면 노트에 표시된 쪽수에서 원본을 확인할 수 있어요.', 'reader-original-unavailable'));
     return {type};
   }
@@ -162,7 +174,7 @@ function showSections(blocks, original, used) {
     const text = typeof block.body === 'string' ? block.body.trim() : '';
     if (block.type === 'math' && text && window.AstraMarkup?.math) {
       const formula = node('div', '', 'math-block');
-      const tex = text.replace(/^\$\$([\s\S]+)\$\$$/, '$1').replace(/^\$([^$]+)\$$/, '$1');
+      const tex = window.AstraMarkup.mathSource(text);
       window.AstraMarkup.math(formula, tex, true);
       body.append(formula);
     } else {
@@ -303,6 +315,7 @@ function showNote(note) {
   showOutline(entries);
   get('reader-empty').hidden = entries.length > 0;
   get('reader-content').hidden = false;
+  get('reader-print').hidden = false;
   get('reader-status').hidden = true;
   if (location.hash) {
     let id = location.hash.slice(1);
@@ -315,19 +328,25 @@ async function loadReader() {
   const status = get('reader-status');
   const retry = get('reader-retry');
   retry.hidden = true;
-  if (!validShare) {
+  if (!validShare&&!preview) {
     status.textContent = '공유 링크가 올바르지 않아요.';
     return;
   }
+  if(preview)get('reader-mode').textContent='내 저장본 미리보기';
   status.textContent = '노트를 불러오는 중이에요.';
   try {
-    const response = await fetch(route(), {cache: 'no-store', credentials: 'omit', redirect: 'error'});
+    const response = await fetch(route(), {cache: 'no-store', credentials: preview?'same-origin':'omit', redirect: 'error'});
+    if(preview&&[401,403].includes(response.status)){
+      status.textContent='필기실에 로그인한 뒤 미리보기를 다시 여세요.';
+      return;
+    }
     if (response.status === 404 || response.status === 410) {
-      status.textContent = '공유가 중지되었거나 사용할 수 없는 링크예요.';
+      status.textContent = preview?'저장된 노트를 찾을 수 없어요.':'공유가 중지되었거나 사용할 수 없는 링크예요.';
       return;
     }
     if (!response.ok) throw new Error('Publication request failed.');
-    const {note} = await response.json();
+    const data = await response.json();
+    const note = preview?data:data.note;
     if (!note || typeof note.title !== 'string') throw new Error('Publication response has no note.');
     showNote(note);
   } catch {
@@ -337,4 +356,5 @@ async function loadReader() {
 }
 
 get('reader-retry').addEventListener('click', loadReader);
+get('reader-print').addEventListener('click',()=>window.print());
 void loadReader();

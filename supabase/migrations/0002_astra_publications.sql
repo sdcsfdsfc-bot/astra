@@ -12,22 +12,47 @@ create table if not exists public.astra_publications (
   original_type text,
   original_base64 text,
   primary key (owner_id, note_id),
-  foreign key (owner_id, note_id) references public.astra_notes(owner_id, id) on delete cascade,
-  check (
-    (original_name is null and original_type is null and original_base64 is null)
-      or (
-        original_name is not null and original_type is not null and original_base64 is not null
-        and char_length(original_name) between 1 and 170
-        and original_type in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf')
-        and char_length(original_base64) between 4 and 4000000
-        and mod(char_length(original_base64), 4) = 0
-        and original_base64 ~ '^[A-Za-z0-9+/]+={0,2}$'
-      )
-  )
+  foreign key (owner_id, note_id) references public.astra_notes(owner_id, id) on delete cascade
 );
 
 alter table public.astra_publications enable row level security;
 revoke all on public.astra_publications from public, anon, authenticated;
+
+do $$
+declare
+  legacy_constraint name;
+begin
+  if not exists (
+    select 1 from pg_catalog.pg_constraint
+    where conrelid = 'public.astra_publications'::regclass
+      and conname = 'astra_publications_original_size'
+  ) then
+    alter table public.astra_publications add constraint astra_publications_original_size check (
+      (original_name is null and original_type is null and original_base64 is null)
+        or (
+          original_name is not null and original_type is not null and original_base64 is not null
+          and char_length(original_name) between 1 and 170
+          and original_type in ('image/png', 'image/jpeg', 'image/webp', 'image/gif', 'application/pdf')
+          and octet_length(original_base64) between 4 and 10666668
+          and mod(octet_length(original_base64), 4) = 0
+          -- Without padding the longest encoding would decode to 8,000,001 bytes.
+          and (octet_length(original_base64) < 10666668 or right(original_base64, 1) = '=')
+          and original_base64 ~ '^[A-Za-z0-9+/]+={0,2}$'
+        )
+    );
+  end if;
+
+  -- The first draft used an unnamed CHECK with a 4 MB encoded limit.
+  for legacy_constraint in
+    select conname from pg_catalog.pg_constraint
+    where conrelid = 'public.astra_publications'::regclass and contype = 'c'
+      and pg_catalog.pg_get_constraintdef(oid) like '%char_length(original_base64)%'
+      and pg_catalog.pg_get_constraintdef(oid) ~ '(^|[^0-9])4000000([^0-9]|$)'
+  loop
+    execute format('alter table public.astra_publications drop constraint %I', legacy_constraint);
+  end loop;
+end;
+$$;
 
 create or replace function public.astra_publication_board(draft_board jsonb)
 returns jsonb

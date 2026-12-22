@@ -1,14 +1,19 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {extname, resolve, sep} from 'node:path';
+import {dirname, extname, resolve, sep} from 'node:path';
 import {chromium} from 'playwright';
 
 const siteRoot = resolve(fileURLToPath(new URL('../dist/vercel/', import.meta.url)));
 const originalBytes = await readFile(resolve(siteRoot, 'sample/frobenius.png'));
 const account = {id: '10000000-0000-4000-8000-000000000001', email: 'owner@example.test'};
 const share = '20000000-0000-4000-8000-000000000001';
+const typesetShare = '20000000-0000-4000-8000-000000000002';
+const typesetTitle = '폭이 긴 수식과 인라인 수식';
+const alignedTerms = Array.from({length: 18}, (_, index) => 'a_{' + index + '}x^{' + index + '}').join('+');
+const typesetBody = '\\begin{aligned} P(x)&=' + alignedTerms + '\\end{aligned}';
 const noteTitle = '미분방정식 7강';
 const mathTitle = '라플라스 핵심식';
 const initialMath = '\\frac{F(s)}{s}';
@@ -48,6 +53,10 @@ const mime = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
 };
+const katexPath = '/npm/katex@0.19.1/dist/';
+const katexMime = {
+  ...mime, '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+};
 const staticHeaders = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
@@ -84,6 +93,12 @@ async function api(request, response, url) {
     return send(response, 200, {}, {'set-cookie': 'astra-browser-fixture=owner; HttpOnly; SameSite=Lax; Path=/'});
   }
 
+  if (route === 'public/' + typesetShare && method === 'GET') {
+    return send(response, 200, {note: {
+      id: typesetShare, title: typesetTitle, subject: draft.subject, body: '함수 $g(t)=t^2$를 대입합니다.',
+      board: {sourceBlocks: [{id: 'display', title: '다항식 전개', type: 'math', body: typesetBody}]},
+    }});
+  }
   if (route === 'public/' + share || route === 'public/' + share + '/original') {
     if (method !== 'GET') return send(response, 405, {error: '읽기 전용입니다.'});
     if (!publication) return send(response, 404, {error: '공개본을 찾을 수 없어요.'});
@@ -98,6 +113,7 @@ async function api(request, response, url) {
   if (route === 'notes' && method === 'GET') {
     return send(response, 200, {account, aiAvailable: true, notes: preferDecoy ? [decoy, draft] : [draft, decoy]});
   }
+  if (route === 'notes/lecture' && method === 'GET') return send(response, 200, draft);
   if (route === 'notes/lecture/file' && method === 'GET') {
     return send(response, 200, originalBytes, {'content-type': 'image/png'});
   }
@@ -176,14 +192,79 @@ async function start() {
   return 'http://127.0.0.1:' + server.address().port;
 }
 
-async function browserContext(browser, options, errors, label) {
+async function browserContext(browser, options, errors, label, cdn = route => route.abort()) {
   const context = await browser.newContext(options);
-  // The app's plain-text math fallback keeps this smoke test hermetic.
-  await context.route('https://cdn.jsdelivr.net/**', route => route.abort());
+  await context.route('https://cdn.jsdelivr.net/**', cdn);
   context.setDefaultTimeout(8000);
+  context.on('page', opened => opened.on('pageerror', error => errors.push(label + ': ' + error.message)));
   const page = await context.newPage();
-  page.on('pageerror', error => errors.push(label + ': ' + error.message));
   return {context, page};
+}
+
+async function renderedMathReader(browser, origin, errors) {
+  // Let Chromium check the production links' integrity against the exact local release.
+  const require = createRequire(import.meta.url);
+  const distribution = dirname(require.resolve('katex'));
+  const served = new Set();
+  const serveKatex = async route => {
+    const path = new URL(route.request().url()).pathname;
+    const file = path.startsWith(katexPath) ? path.slice(katexPath.length) : '';
+    const contentType = katexMime[extname(file)];
+    if (!contentType || !/^(?:katex\.min\.(?:js|css)|fonts\/[a-z0-9_-]+\.(?:woff2?|ttf))$/i.test(file)) {
+      return route.abort();
+    }
+    try {
+      const bytes = await readFile(resolve(distribution, file));
+      await route.fulfill({status: 200, headers: {
+        'content-type': contentType, 'access-control-allow-origin': '*',
+      }, body: bytes});
+      served.add(file);
+    } catch (error) {
+      errors.push('Rendered math fixture could not serve ' + file + ': ' + error.message);
+      await route.abort();
+    }
+  };
+  const {context, page} = await browserContext(browser, {
+    viewport: {width: 320, height: 800}, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+  }, errors, 'rendered math reader', serveKatex);
+
+  try {
+    await page.goto(origin + '/read.html?share=' + typesetShare);
+    await page.getByRole('heading', {name: typesetTitle, level: 1, exact: true}).waitFor({state: 'visible'});
+    const display = page.locator('#reader-section-list .katex-display');
+    await display.locator('math[display="block"]').waitFor({state: 'attached'});
+    assert.equal(await display.locator('annotation[encoding="application/x-tex"]').textContent(), typesetBody);
+    const inline = page.locator('#reader-transcript-body .katex');
+    assert.equal(await inline.locator('math').count(), 1);
+    assert.equal(await inline.locator('annotation[encoding="application/x-tex"]').textContent(), 'g(t)=t^2');
+
+    const fonts = await page.evaluate(async () => {
+      await document.fonts.ready;
+      return Array.from(document.fonts).filter(font => font.status === 'loaded').map(font => font.family);
+    });
+    assert.ok(fonts.some(name => name.includes('KaTeX_')), 'Chromium loads a typesetting font');
+    assert.ok(served.has('katex.min.js') && served.has('katex.min.css'), 'pinned production KaTeX assets loaded');
+    assert.ok([...served].some(name => name.startsWith('fonts/')), 'KaTeX font comes from its distribution');
+
+    for (const width of [320, 390]) {
+      await page.setViewportSize({width, height: 800});
+      const rendered = await display.locator('.katex-html').evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const pane = node.closest('.math-block');
+        return {
+          width: box.width, height: box.height, fontSize: parseFloat(getComputedStyle(node).fontSize),
+          paneWidth: pane.clientWidth, paneScroll: pane.scrollWidth, paneOverflow: getComputedStyle(pane).overflowX,
+        };
+      });
+      assert.ok(rendered.width > 0 && rendered.height > 0 && rendered.fontSize > 8, 'formula layout remains readable at ' + width + 'px');
+      if (rendered.paneScroll > rendered.paneWidth + 1) {
+        assert.match(rendered.paneOverflow, /^(auto|scroll)$/, 'wide formula scrolls within the math pane');
+      }
+      await assertNoHorizontalOverflow(page, width + 'px rendered reader');
+    }
+  } finally {
+    await context.close();
+  }
 }
 
 async function sourceSection(page) {
@@ -368,7 +449,7 @@ async function openPublication(page) {
 async function publish(page, origin) {
   const dialog = await openPublication(page);
   await dialog.getByText('현재 비공개예요.', {exact: true}).waitFor({state: 'visible'});
-  const includeOriginal = dialog.getByRole('checkbox', {name: '손필기 원본도 포함'});
+  const includeOriginal = dialog.getByRole('checkbox', {name: '원본 파일 전체도 포함', exact: true});
   assert.equal(await includeOriginal.isChecked(), false, 'original publication is opt-in');
   await includeOriginal.check();
   await action(dialog, '읽기 링크 만들기').click();
@@ -388,6 +469,9 @@ async function readPublication(viewer, url) {
   await viewer.getByRole('heading', {name: noteTitle, exact: true, level: 1}).waitFor({state: 'visible'});
   assert.deepEqual(await viewer.locator('#reader-section-list').getByRole('heading', {level: 3}).allTextContents(), [textTitle, mathTitle]);
   const outline = viewer.locator('#reader-outline');
+  const transcriptHeading = viewer.locator('#reader-transcript').getByRole('heading', {name: '읽기 전 확인', exact: true});
+  const transcriptLink = outline.getByRole('link', {name: '읽기 전 확인', exact: true});
+  assert.equal(await transcriptLink.getAttribute('href'), '#' + encodeURIComponent(await transcriptHeading.getAttribute('id')));
   const mathLink = outline.getByRole('link', {name: mathTitle, exact: true});
   const mathHash = await mathLink.getAttribute('href');
   await mathLink.click();
@@ -404,6 +488,78 @@ async function readPublication(viewer, url) {
   await viewer.waitForURL(url => url.hash === mathHash);
   assert.equal(await viewer.getByRole('button', {name: '저장', exact: true}).count(), 0);
   assert.equal(await viewer.locator('[contenteditable]:not([contenteditable="false"]), textarea, #email-login').count(), 0);
+}
+
+async function waitForOutdatedPublication(dialog) {
+  await dialog.getByText(/^작업본에 새 편집 내용이 있어요\. 공개본을 갱신하면 반영돼요\./).waitFor({state: 'visible'});
+}
+
+async function checkPrintLayout(reader) {
+  const print = action(reader, '인쇄');
+  await print.waitFor({state: 'visible'});
+  await reader.evaluate(() => {
+    window.print = () => { document.body.dataset.testPrintRequested = 'true'; };
+  });
+  await print.click();
+  assert.equal(await reader.locator('body').getAttribute('data-test-print-requested'), 'true');
+  await reader.emulateMedia({media: 'print'});
+  await print.waitFor({state: 'hidden'});
+  await reader.locator('#reader-outline').waitFor({state: 'hidden'});
+  await reader.getByRole('heading', {name: privateTitle, exact: true, level: 3}).waitFor({state: 'visible'});
+  await reader.locator('#reader-original-view img').waitFor({state: 'visible'});
+  const pdf = await reader.pdf({format: 'A4'});
+  assert.equal(pdf.subarray(0, 5).toString('ascii'), '%PDF-');
+  assert.ok(pdf.length > 1_000, 'the print view creates a PDF in Chromium');
+}
+
+async function savedDraftPreview(owner, visitor, sharedUrl, origin) {
+  const dialog = await openPublication(owner);
+  await waitForOutdatedPublication(dialog);
+  const preview = dialog.getByRole('link', {name: '저장본 미리보기', exact: true});
+  const original = dialog.getByRole('checkbox', {name: '원본 파일 전체도 포함', exact: true});
+  assert.equal(await original.isChecked(), false, 'the saved preview omits the original by default');
+  const plainUrl = origin + '/read.html?preview=lecture';
+  const withOriginalUrl = plainUrl + '&original=1';
+  assert.equal(await preview.getAttribute('href'), plainUrl);
+  assert.equal(await dialog.getByLabel('공개본 주소').inputValue(), sharedUrl);
+
+  const beforePlain = evidence.requests.length;
+  const [plain] = await Promise.all([owner.waitForEvent('popup'), preview.click()]);
+  await plain.getByText('내 저장본 미리보기', {exact: true}).waitFor({state: 'visible'});
+  await plain.getByRole('heading', {name: privateTitle, level: 3, exact: true}).waitFor({state: 'visible'});
+  assert.equal(plain.url(), plainUrl);
+  assert.equal(await plain.locator('meta[name="referrer"]').getAttribute('content'), 'no-referrer');
+  assert.equal(await plain.locator('#reader-original-view img').count(), 0);
+  assert.ok(evidence.requests.slice(beforePlain).some(request => request.route === 'notes/lecture' && request.owner));
+  assert.ok(!evidence.requests.slice(beforePlain).some(request => request.route === 'notes/lecture/file'));
+  await plain.close();
+
+  await original.check();
+  assert.equal(await preview.getAttribute('href'), withOriginalUrl);
+  assert.equal(await dialog.getByLabel('공개본 주소').inputValue(), sharedUrl, 'preview checkbox does not alter the public link');
+
+  const beforeDenied = evidence.requests.length;
+  const denied = await visitor.newPage();
+  await denied.goto(withOriginalUrl);
+  await denied.getByText('필기실에 로그인한 뒤 미리보기를 다시 여세요.', {exact: true}).waitFor({state: 'visible'});
+  assert.equal(await denied.getByRole('heading', {name: privateTitle, exact: true}).count(), 0);
+  assert.equal(await denied.locator('#reader-original-view img').count(), 0);
+  const deniedRequests = evidence.requests.slice(beforeDenied);
+  assert.ok(deniedRequests.some(request => request.route === 'notes/lecture' && !request.owner));
+  assert.ok(!deniedRequests.some(request => request.route === 'notes/lecture/file'));
+  await denied.close();
+
+  const beforeOriginal = evidence.requests.length;
+  const [full] = await Promise.all([owner.waitForEvent('popup'), preview.click()]);
+  await full.getByRole('heading', {name: privateTitle, level: 3, exact: true}).waitFor({state: 'visible'});
+  await full.getByRole('img', {name: source.name, exact: true}).waitFor({state: 'visible'});
+  await full.waitForFunction(() => document.querySelector('#reader-original-view img')?.naturalWidth > 0);
+  assert.equal(full.url(), withOriginalUrl);
+  assert.ok(evidence.requests.slice(beforeOriginal).some(request => request.route === 'notes/lecture/file' && request.owner));
+  assert.equal(evidence.published.length, 1, 'saved preview does not publish a snapshot');
+  await checkPrintLayout(full);
+  await full.close();
+  await action(dialog, '닫기').click();
 }
 
 let browser;
@@ -440,6 +596,7 @@ try {
   await viewer.reload();
   await viewer.getByRole('heading', {name: textTitle, exact: true, level: 3}).waitFor({state: 'visible'});
   assert.equal(await viewer.getByRole('heading', {name: privateTitle, exact: true}).count(), 0);
+  await savedDraftPreview(ownerPage, visitor, sharedUrl, origin);
 
   const {page: phone} = await browserContext(browser, {
     viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
@@ -459,17 +616,18 @@ try {
   assert.equal(await mobileSource.getByLabel('구역 제목').inputValue(), privateTitle);
 
   const dialog = await openPublication(ownerPage);
-  await dialog.getByText(/^작업본에 새 편집 내용이 있어요\. 공개본을 갱신하면 반영돼요\./).waitFor({state: 'visible'});
+  await waitForOutdatedPublication(dialog);
   ownerPage.once('dialog', modal => modal.accept());
   await action(dialog, '공개 중지').click();
   await dialog.getByText('현재 비공개예요.', {exact: true}).waitFor({state: 'visible'});
   await viewer.reload();
   await viewer.getByText('공유가 중지되었거나 사용할 수 없는 링크예요.', {exact: true}).waitFor({state: 'visible'});
+  await renderedMathReader(browser, origin, browserErrors);
 
   assert.deepEqual(browserErrors, [], 'browser JavaScript errors');
   assert.deepEqual(serverErrors.map(error => error.message), [], 'fixture server errors');
   assert.ok(evidence.persisted.length >= 2, 'draft round trips reached the fixture server');
-  console.log('Astra browser smoke passed for cropped AI drafts, private deep links, 390px touch, iPad layout and read-only snapshots.');
+  console.log('Astra browser smoke passed for cropped drafts, deep links, touch layouts, snapshots, author preview, printing and 320/390px typeset math.');
 } catch (error) {
   if (browserErrors.length) console.error('Browser errors:', browserErrors);
   if (serverErrors.length) console.error('Mock API errors:', serverErrors.map(error => error.message));

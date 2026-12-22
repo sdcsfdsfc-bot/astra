@@ -19,8 +19,16 @@ window.AstraMarkup = (() => {
     node.textContent = tex;
   }
 
+  function mathSource(value) {
+    return String(value ?? '').trim()
+      .replace(/^\$\$([\s\S]+)\$\$$/, '$1')
+      .replace(/^\$([^$]+)\$$/, '$1')
+      .replace(/^\\\[([\s\S]+)\\\]$/, '$1')
+      .trim();
+  }
+
   function inline(node, text) {
-    for (const bit of String(text ?? '').split(/(\$[^$\n]+\$|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))/g)) {
+    for (const bit of String(text ?? '').split(/(\$[^$\n]+\$|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60|\[[^\]\n]+\]\((?:https?:\/\/[^\s)]+|#[\p{L}\p{N}%_-]+)\))/gu)) {
       if (!bit) continue;
       if (bit[0] === '$' && bit.endsWith('$') && bit.length > 2) {
         const formula = make('span');
@@ -31,7 +39,7 @@ window.AstraMarkup = (() => {
       } else if (bit.charCodeAt(0) === 96 && bit.charCodeAt(bit.length - 1) === 96 && bit.length > 2) {
         node.append(make('code', '', bit.slice(1, -1)));
       } else {
-        const link = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/.exec(bit);
+        const link = /^\[([^\]]+)\]\((https?:\/\/[^\s)]+|#[\p{L}\p{N}%_-]+)\)$/u.exec(bit);
         if (link) {
           const anchor = make('a', '', link[1]);
           anchor.href = link[2];anchor.rel = 'noopener noreferrer';
@@ -120,5 +128,5 @@ window.AstraMarkup = (() => {
     return headings;
   }
 
-  return {render, inline, math};
+  return {render, inline, math, mathSource};
 })();

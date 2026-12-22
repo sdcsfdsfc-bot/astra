@@ -111,17 +111,19 @@
   <form id="publication-form">
     <h2 id="publication-title">읽기 링크 공유</h2>
     <p id="publication-note-title"></p>
+    <p id="publication-contents"></p>
     <p id="publication-status" role="status"></p>
     <div id="publication-current" hidden>
       <label for="publication-url">공개본 주소</label>
       <div class="publication-url-row"><input id="publication-url" type="url" readonly><button type="button" class="btn" id="publication-copy">복사</button></div>
       <a id="publication-view" href="/" target="_blank" rel="noopener">공개본 보기</a>
     </div>
-    <label class="publication-original"><input id="publication-original" type="checkbox">손필기 원본도 포함</label>
-    <p class="publication-help" id="publication-help">링크가 있는 사람은 공개한 버전을 볼 수 있어요. 원본 첨부는 최대 3MB까지 포함할 수 있어요.</p>
+    <label class="publication-original"><input id="publication-original" type="checkbox">원본 파일 전체도 포함</label>
+    <p class="publication-help" id="publication-help">링크가 있는 사람은 공개한 버전을 볼 수 있어요. 선택한 원본은 PDF의 모든 쪽을 포함해 최대 8MB까지 함께 나가요.</p>
     <div class="dialog-actions">
       <button type="button" class="btn danger" id="publication-revoke" hidden>공개 중지</button>
       <button type="button" class="btn" data-close="publication-dialog">닫기</button>
+      <a class="btn" id="publication-preview" target="_blank" rel="noopener">저장본 미리보기</a>
       <button type="submit" class="btn primary" id="publication-submit">읽기 링크 만들기</button>
     </div>
   </form>

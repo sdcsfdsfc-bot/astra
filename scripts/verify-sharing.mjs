@@ -162,9 +162,9 @@ test('only valid, explicitly selected originals are copied within the size limit
   const fake = fakeSupabase(t);
   const options = {method: 'POST', auth: 'owner-token', body: {revision: 3, includeOriginal: true}};
 
-  fake.source = () => new Response(null, {headers: {'content-length': '3000001'}});
+  fake.source = () => new Response(null, {headers: {'content-length': '8000001'}});
   assert.equal((await call(route, options)).status, 400);
-  fake.source = () => new Response(new Uint8Array(3_000_001));
+  fake.source = () => new Response(new Uint8Array(8_000_001));
   assert.equal((await call(route, options)).status, 400);
   fake.source = () => new Response('<html>not a PDF</html>');
   assert.equal((await call(route, options)).status, 400);
@@ -179,4 +179,43 @@ test('only valid, explicitly selected originals are copied within the size limit
   const publicSample = await call('public/' + oldShare + '/original');
   assert.equal(publicSample.headers.get('content-type'), 'image/png');
   assert.match(publicSample.headers.get('content-disposition'), /^inline;/);
+});
+
+test('an 8 MB PDF round-trips in multiple chunks without a content length', async t => {
+  const fake = fakeSupabase(t);
+  const pdf = Buffer.alloc(8_000_000, 0x20);
+  pdf.write('%PDF-1.5\n');
+  pdf.write('\n%%EOF', pdf.length - 6);
+  fake.source = () => new Response(pdf, {headers: {'content-length': String(pdf.length)}});
+  const options = {method: 'POST', auth: 'owner-token', body: {revision: 3, includeOriginal: true}};
+  const published = await call(route, options);
+  assert.equal(published.status, 200);
+  const {publication} = await published.json();
+  assert.equal(publication.hasOriginal, true);
+
+  const sourceUrl = 'public/' + publication.id + '/original';
+  const download = await call(sourceUrl);
+  assert.equal(download.status, 200);
+  assert.equal(download.headers.get('content-type'), 'application/pdf');
+  assert.match(download.headers.get('content-disposition'), /^attachment;/);
+  assert.equal(download.headers.get('content-length'), null);
+  assert.equal(download.headers.get('cache-control'), 'no-store');
+  const reader = download.body.getReader();
+  let chunks = 0;
+  let offset = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    assert.ok(value.byteLength > 0 && value.byteLength <= 64 * 1024);
+    assert.ok(Buffer.from(value).equals(pdf.subarray(offset, offset + value.byteLength)));
+    offset += value.byteLength;
+    chunks++;
+  }
+  assert.equal(offset, pdf.length);
+  assert.ok(chunks > 1);
+
+  // Bytes above the limit can have the same encoded length if the final padding disappears.
+  const oversized = Buffer.concat([pdf, Buffer.of(0)]);
+  fake.records.get('lecture-note').original_base64 = oversized.toString('base64');
+  assert.equal((await call(sourceUrl)).status, 404);
 });

@@ -1,5 +1,9 @@
 -- Run after verify-supabase.sql with migration 0002 mounted at this path.
 \i /tmp/astra-publications.sql
+-- Emulate the unnamed validator on a database that installed the earlier draft.
+alter table astra_publications drop constraint astra_publications_original_size;
+alter table astra_publications add check (char_length(original_base64) <= 4000000);
+\i /tmp/astra-publications.sql
 \i /tmp/astra-publications.sql
 
 begin;
@@ -161,6 +165,34 @@ $$;
 
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '51a00000-0000-4000-8000-000000000001', true);
+do $$
+declare
+  at_limit text := 'JVBERi0g' || repeat('A', 10666659) || '=';
+  failure_constraint text;
+  published record;
+begin
+  select * into published from astra_publish_note('lecture-note', 2,
+    '51a00000-0000-4000-8000-000000000001/lecture-note/file',
+    '8 MB original.pdf', 'application/pdf', at_limit);
+  if published.has_original is distinct from true
+      or (select octet_length(decode(original_base64, 'base64'))
+        from astra_read_publication_original(published.share_id)) is distinct from 8000000 then
+    raise exception 'The 8 MB boundary did not survive publishing and reading';
+  end if;
+  begin
+    perform astra_publish_note('lecture-note', 2,
+      '51a00000-0000-4000-8000-000000000001/lecture-note/file',
+      'Oversized original.pdf', 'application/pdf', left(at_limit, -1) || 'A');
+    raise exception 'An 8,000,001-byte original was accepted at the padded base64 length';
+  exception when check_violation then
+    get stacked diagnostics failure_constraint = constraint_name;
+    if failure_constraint is distinct from 'astra_publications_original_size' then
+      raise exception 'Unexpected size validator %', failure_constraint;
+    end if;
+  end;
+end;
+$$;
+
 select astra_unpublish_note('lecture-note');
 select set_config('astra_test.new_share_id', (select share_id::text from astra_publish_note('lecture-note', 2)), true);
 

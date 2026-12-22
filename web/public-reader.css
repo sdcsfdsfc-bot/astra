@@ -39,6 +39,7 @@
 }
 
 .reader-brand img { border-radius: 9px; }
+.reader-topbar #reader-mode { margin-inline-start: auto; }
 .reader-main { padding-block: clamp(30px, 6vw, 80px) 50px; }
 .reader-status { margin-bottom: 16px; color: var(--muted); }
 .reader-intro { margin-bottom: 26px; }
@@ -92,6 +93,24 @@
 .reader-markup img { max-width: 100%; height: auto; }
 .reader-markup pre { max-width: 100%; overflow: auto; }
 .reader-markup .math-block { max-width: 100%; overflow: auto; }
+
+@media print {
+  .public-reader { background: white; }
+  .reader-masthead, .reader-outline, .reader-original-link, .reader-back,
+  .reader-source-header .btn, #reader-original-link, #reader-retry { display: none !important; }
+  .reader-width { width: auto; margin: 0; }
+  .reader-main { padding: 0; }
+  .reader-layout.has-original { display: block; }
+  .reader-panel { border: 0; margin-bottom: 1rem; }
+  .reader-panel-heading { padding-inline: 0; }
+  .reader-original { position: static; }
+  .reader-original-view { max-height: none; overflow: visible; padding: 0; background: white; }
+  .reader-image-wrap img { max-height: 220mm; object-fit: contain; }
+  .reader-mask { display: none; }
+  .reader-source, .reader-original, .reader-board-view { break-inside: avoid; }
+  .reader-board-view { overflow: visible; }
+  .reader-board-art { min-width: 0 !important; }
+}
 
 .reader-board-view { margin: 13px; overflow-x: auto; border: 1px solid var(--line); border-radius: 8px; background: #f4f8f5; }
 .reader-board-art { position: relative; min-width: 470px; aspect-ratio: 750 / 475; container-type: inline-size; background: radial-gradient(circle, #cad7cd 1px, transparent 1.3px) 0 0 / 17px 17px; }

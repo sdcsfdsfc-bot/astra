@@ -1,8 +1,9 @@
 import {readFile} from 'node:fs/promises';
 import {failure, json, supabase} from './supabase.js';
 
-const MAX_ORIGINAL_BYTES = 3_000_000;
-const MAX_BASE64_LENGTH = 4_000_000;
+const MAX_ORIGINAL_BYTES = 8_000_000;
+const MAX_BASE64_LENGTH = Math.ceil(MAX_ORIGINAL_BYTES / 3) * 4;
+const STREAM_CHUNK_BYTES = 64 * 1024;
 const ORIGINAL_TYPES = {
   'image/png': 'png',
   'image/jpeg': 'jpg',
@@ -10,7 +11,7 @@ const ORIGINAL_TYPES = {
   'image/gif': 'gif',
   'application/pdf': 'pdf',
 };
-const ORIGINAL_SIZE_ERROR = '공개 원본은 최대 3 MB까지 포함할 수 있어요. 원본을 빼고 게시하거나 더 작은 이미지를 사용해 주세요.';
+const ORIGINAL_SIZE_ERROR = '공개 원본은 최대 8 MB까지 포함할 수 있어요. 원본을 빼고 게시하거나 더 작은 파일을 사용해 주세요.';
 const ORIGINAL_FORMAT_ERROR = '공개할 원본 파일을 확인할 수 없어요. PNG, JPEG, WEBP, GIF 또는 PDF 원본을 사용해 주세요.';
 const STALE_DRAFT = '다른 기기에서 노트가 수정됐어요. 저장된 노트를 새로 불러온 뒤 게시해 주세요.';
 const MISSING_NOTE = '노트를 찾을 수 없어요.';
@@ -48,7 +49,7 @@ function supportedType(bytes, type) {
   }
 }
 
-async function readSmallOriginal(response) {
+async function readBoundedOriginal(response) {
   if (Number(response.headers.get('content-length')) > MAX_ORIGINAL_BYTES) {
     await response.body?.cancel();
     return null;
@@ -71,6 +72,18 @@ async function readSmallOriginal(response) {
   } finally {
     reader.releaseLock();
   }
+}
+
+function streamOriginal(bytes) {
+  let offset = 0;
+  return new ReadableStream({
+    pull(controller) {
+      const end = Math.min(offset + STREAM_CHUNK_BYTES, bytes.length);
+      controller.enqueue(bytes.subarray(offset, end));
+      offset = end;
+      if (offset === bytes.length) controller.close();
+    },
+  });
 }
 
 async function prepareOriginal(config, session, id, revision) {
@@ -97,7 +110,7 @@ async function prepareOriginal(config, session, id, revision) {
       token: session.token,
     });
     if (!source.ok) return failure(400, ORIGINAL_FORMAT_ERROR);
-    bytes = await readSmallOriginal(source);
+    bytes = await readBoundedOriginal(source);
     filename = row.attachment_name || '필기 원본';
     type = row.attachment_type;
   } else if (id === 'frobenius') {
@@ -163,7 +176,7 @@ export async function publicNoteRoute(request, config, shareId, original) {
     if (bytes.length > MAX_ORIGINAL_BYTES || !supportedType(bytes, row.original_type)) {
       return publicHeaders(failure(404, '게시된 원본을 찾을 수 없어요.'));
     }
-    return publicHeaders(new Response(bytes, {
+    return publicHeaders(new Response(streamOriginal(bytes), {
       headers: {
         'content-type': row.original_type,
         'content-disposition': contentDisposition(row.original_name, row.original_type),
