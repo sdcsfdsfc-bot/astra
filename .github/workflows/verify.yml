@@ -89,4 +89,4 @@ jobs:
           mkdir -p .vercel
           echo '{"projectId":"prj_local","orgId":"team_local","settings":{"framework":null,"buildCommand":"npm run build:vercel","outputDirectory":"dist/vercel","nodeVersion":"24.x"}}' > .vercel/project.json
           npx --yes vercel@69.7.0 build --yes
-          test -n "$(find .vercel/output/functions -name figure_extract.py -type f -print -quit)"
+          test -n "$(find .vercel/output/functions -name 'figure_extract.func' -print -quit)"
