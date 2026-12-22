@@ -500,8 +500,8 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     if (selected === 'vision' && !canRecognize) return;
     if ((selected === 'vision' || selected === 'layout' && canRecognize)
         && !window.confirm('선택한 범위의 쪽 이미지를 AI에 한 장씩 보내 전사할까요?')) return;
-    let converted = 0, skipped = 0;
-    const unread = [];
+    let converted = 0, skipped = 0, recognizedPages = 0;
+    const unread = [], layoutFallbacks = [];
     batching = true;
     stopRequested = false;
     refresh();
@@ -513,10 +513,12 @@ export async function openDocument({dialog, attachment, title, initialPage, save
           if (signal.aborted) break;
           setMessage(index + '쪽을 읽는 중… (마지막 ' + until + '쪽)');
           if (selected === 'layout') {
-            const {blocks} = await readLayout();
+            const {blocks, recognized, providerFailed} = await readLayout();
             if (!signal.aborted) {
               setLayout(blocks);
               converted++;
+              if (recognized) recognizedPages++;
+              if (providerFailed) layoutFallbacks.push(index);
             }
             continue;
           }
@@ -536,6 +538,8 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
     if (!signal.aborted) {
       setMessage((stopRequested ? '중단했어요. ' : '') + '초안 ' + converted + '쪽'
+        + (selected === 'layout' && canRecognize ? ' · 모델 전사 ' + recognizedPages + '쪽' : '')
+        + (layoutFallbacks.length ? ' · 원본 배치만 적용 ' + layoutFallbacks.join(', ') + '쪽' : '')
         + (skipped ? ' · 기존 초안 ' + skipped + '쪽 유지' : '')
         + (unread.length ? ' · 판독 결과 없음 ' + unread.join(', ') + '쪽' : '') + '.');
     }

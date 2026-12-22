@@ -18,7 +18,7 @@ const ENV = {
   SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
 };
 
-function fixture(t, runtime) {
+function fixture(t, runtime, env = ENV) {
   const scope = runtime === 'supabase' ? OWNER + '/lecture-note/' : 'note-originals/';
   const row = {
     id: 'lecture-note', title: '강의 필기', subject: '선형대수', body: '',
@@ -29,7 +29,15 @@ function fixture(t, runtime) {
 
   t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = new URL(input);
+    if (url.href === env.ASTRA_VISION_URL) {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.authorization, 'Bearer ' + env.ASTRA_VISION_API_KEY);
+      assert.equal(options.redirect, 'error');
+      state.requests.push(JSON.parse(options.body));
+      return Response.json({choices: [{message: {content: state.response}, finish_reason: 'stop'}]});
+    }
     if (url.origin === 'https://api.openai.com') {
+      assert.ok(env.OPENAI_API_KEY, 'An external model needs no OpenAI API request.');
       assert.equal(url.pathname, '/v1/responses');
       assert.equal(options.method, 'POST');
       const data = JSON.parse(options.body);
@@ -61,7 +69,7 @@ function fixture(t, runtime) {
   });
 
   const workerEnv = {
-    ...ENV,
+    ...env,
     DB: {
       prepare(sql) {
         assert.match(sql, /^SELECT \* FROM notes WHERE owner_id = \? AND id = \?$/);
@@ -89,7 +97,7 @@ function fixture(t, runtime) {
     if (runtime === 'supabase') {
       headers.set('cookie', '__Host-astra-access=owner-token');
       query.set('route', path);
-      return handle(new Request(HOST + '/api/astra?' + query, {...init, headers}), ENV);
+      return handle(new Request(HOST + '/api/astra?' + query, {...init, headers}), env);
     }
     return cloudflare.fetch(new Request(HOST + '/api/' + path + '?' + query, {...init, headers}), workerEnv, ctx);
   }
@@ -127,6 +135,34 @@ test('PDF layout keeps the model rectangle and rejects malformed geometry', asyn
   assert.match(requests[0].input[0].content[0].text, /original|labels/);
   state.response = JSON.stringify({blocks: [{kind: 'figure', box: [100, 250, 1200, 500], body: 'plot'}]});
   assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 422);
+});
+
+test('the owner can request Qwen PDF layout without an OpenAI key', async t => {
+  const env = {
+    ...ENV, OPENAI_API_KEY: undefined,
+    ASTRA_VISION_URL: 'https://vision.example/v1/chat/completions',
+    ASTRA_VISION_MODEL: 'Qwen/Qwen3-VL-4B-Instruct',
+    ASTRA_VISION_API_KEY: 'self-hosted-test-token',
+  };
+  const {state, row, requests, originals, call, notes} = fixture(t, 'supabase', env);
+  row.attachment_type = 'application/pdf';
+  state.response = JSON.stringify({blocks: [
+    {kind: 'text', box: [50, 80, 360, 140], body: '미분방정식'},
+    {kind: 'math', box: [180, 250, 590, 450], body: 'y^{\\prime}=x^2'},
+  ]});
+  const answer = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.equal(answer.status, 200);
+  assert.deepEqual((await answer.json()).blocks.map(block => [block.kind, block.body]), [
+    ['text', '미분방정식'], ['math', 'y^{\\prime}=x^2'],
+  ]);
+  assert.equal(requests[0].model, env.ASTRA_VISION_MODEL);
+  assert.equal(requests[0].messages[0].content[1].image_url.url, 'data:image/png;base64,' + PNG_CROP.toString('base64'));
+  assert.equal(originals.length, 0);
+  assert.equal(row.revision, 9);
+
+  env.ASTRA_AI_USER_ID = 'another-user';
+  assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 403);
+  assert.equal(requests.length, 1);
 });
 
 for (const runtime of ['supabase', 'cloudflare']) {

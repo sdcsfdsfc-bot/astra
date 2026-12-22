@@ -151,6 +151,8 @@ npm run validate
 | `ASTRA_VISION_API_KEY` | 추론 서버용 인증 키 |
 | `ASTRA_AI_USER_ID` | AI 전사를 사용할 Supabase 계정의 사용자 ID |
 
+[Qwen3-VL 실행과 PDF 검증](docs/qwen-transcription.md)에서 OpenAI 키 없이 모델을 연결하는 방법과 원본 이미지, 모델 응답, 최종 전사 블록을 비교하는 명령을 확인할 수 있습니다.
+
 - [Cloudflare Workers와 GitHub 연결](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/)
 - [Workers Builds 토큰 설정](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token)
 - [Cloudflare Access로 Worker 보호](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
