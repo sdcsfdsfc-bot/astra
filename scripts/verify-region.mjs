@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {test} from 'node:test';
+import {handle} from '../api/astra.js';
+import cloudflare from '../worker/index.js';
+
+const HOST = 'https://astra.example';
+const OWNER = '51000000-0000-4000-8000-000000000001';
+const ORIGINAL_ID = '51000000-0000-4000-8000-000000000020';
+const REPLACEMENT_ID = '51000000-0000-4000-8000-000000000022';
+const ORIGINAL_BYTES = Buffer.from([255, 216, 255, 21, 32, 43, 255, 217]);
+const PNG_CROP = await readFile(new URL('../web/assets/frobenius.png', import.meta.url));
+const JPEG_CROP = Buffer.from([255, 216, 255, 10, 255, 217]);
+const ENV = {
+  OPENAI_API_KEY: 'test-token',
+  SUPABASE_URL: 'https://astra-test.supabase.co',
+  SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+};
+
+function fixture(t, runtime) {
+  const scope = runtime === 'supabase' ? OWNER + '/lecture-note/' : 'note-originals/';
+  const row = {
+    id: 'lecture-note', title: '강의 필기', subject: '선형대수', body: '',
+    board: {cards: [], edges: [], strokes: []},
+    revision: 9, attachment_key: scope + ORIGINAL_ID, attachment_type: 'image/jpeg', attachment_name: '원본.jpg',
+  };
+  const state = {row, originals: [], requests: [], response: '원본 전사'};
+
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    if (url.origin === 'https://api.openai.com') {
+      assert.equal(url.pathname, '/v1/responses');
+      assert.equal(options.method, 'POST');
+      const data = JSON.parse(options.body);
+      assert.equal(data.store, false);
+      state.requests.push(data);
+      return Response.json({output: [{content: [{type: 'output_text', text: state.response}]}]});
+    }
+    assert.equal(runtime, 'supabase');
+    assert.equal(url.origin, ENV.SUPABASE_URL);
+    assert.equal(options.headers.get('authorization'), 'Bearer owner-token');
+    if (url.pathname === '/auth/v1/user') return Response.json({id: OWNER, email: 'owner@example.com'});
+    if (url.pathname === '/rest/v1/astra_notes') {
+      assert.equal(options.method, 'GET', 'Draft transcription does not change notes.');
+      assert.equal(url.searchParams.get('owner_id'), 'eq.' + OWNER);
+      assert.equal(url.searchParams.get('id'), 'eq.' + row.id);
+      return Response.json([row]);
+    }
+    if (url.pathname === '/storage/v1/object/sign/astra-originals/' + row.attachment_key) {
+      assert.equal(options.method, 'POST');
+      state.originals.push(row.attachment_key);
+      return Response.json({signedURL: '/object/sign/astra-originals/' + row.attachment_key + '?signed'});
+    }
+    if (url.pathname === '/storage/v1/object/astra-originals/' + row.attachment_key) {
+      assert.equal(options.method, 'GET');
+      state.originals.push(row.attachment_key);
+      return new Response(ORIGINAL_BYTES);
+    }
+    assert.fail('Unexpected upstream: ' + url.href);
+  });
+
+  const workerEnv = {
+    ...ENV,
+    DB: {
+      prepare(sql) {
+        assert.match(sql, /^SELECT \* FROM notes WHERE owner_id = \? AND id = \?$/);
+        return {bind(owner, id) {
+          assert.equal(owner, 'owner@example.com');
+          assert.equal(id, row.id);
+          return {first: async () => ({...row, board: JSON.stringify(row.board)})};
+        }};
+      },
+    },
+    BUCKET: {
+      async get(key) {
+        assert.equal(key, row.attachment_key);
+        state.originals.push(key);
+        return new Response(ORIGINAL_BYTES);
+      },
+    },
+  };
+  const ctx = {access: {getIdentity: async () => ({email: 'owner@example.com'})}};
+  function call(path, options = {}) {
+    const {source, ...init} = options;
+    const headers = new Headers(init.headers);
+    const query = new URLSearchParams();
+    if (source !== undefined) query.set('source', source);
+    if (runtime === 'supabase') {
+      headers.set('cookie', '__Host-astra-access=owner-token');
+      query.set('route', path);
+      return handle(new Request(HOST + '/api/astra?' + query, {...init, headers}), ENV);
+    }
+    return cloudflare.fetch(new Request(HOST + '/api/' + path + '?' + query, {...init, headers}), workerEnv, ctx);
+  }
+  return {...state, state, scope, call, notes: 'notes/' + row.id};
+}
+
+function crop(kind, image, type = 'image/png', extra = {}) {
+  return {
+    method: 'POST',
+    headers: {'content-type': type, ...(kind === null ? {} : {'x-astra-region-kind': kind}), ...extra},
+    body: image,
+  };
+}
+
+for (const runtime of ['supabase', 'cloudflare']) {
+  test(runtime + ' sends only bounded selected regions and keeps no-body transcription working', async t => {
+    const {state, originals, requests, call, notes} = fixture(t, runtime);
+    const math = '\\begin{aligned}a&=b\\\\x&=\\text{[판독 확인]}\\end{aligned}';
+    state.response = '\x60\x60\x60latex\n$$' + math + '$$\n\x60\x60\x60';
+    const answer = await call(notes + '/transcribe', crop('math', PNG_CROP));
+    assert.equal(answer.status, 200);
+    assert.deepEqual(await answer.json(), {body: math});
+    assert.equal(originals.length, 0, 'Cropping never downloads the complete original.');
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].input[0].content.length, 2);
+    assert.equal(requests[0].input[0].content[1].image_url, 'data:image/png;base64,' + PNG_CROP.toString('base64'));
+    assert.match(requests[0].input[0].content[0].text, /\\text\{\[판독 확인\]\}/);
+    assert.match(requests[0].input[0].content[0].text, /코드 펜스/);
+
+    state.response = '그림 표시';
+    const figure = await call(notes + '/transcribe', crop('figure', JPEG_CROP, 'image/jpeg; charset=binary'));
+    assert.deepEqual(await figure.json(), {body: '그림 표시'});
+    assert.equal(requests[1].input[0].content[1].image_url, 'data:image/jpeg;base64,' + JPEG_CROP.toString('base64'));
+    assert.match(requests[1].input[0].content[0].text, /연결선/);
+    state.response = '영역 전사';
+    const text = await call(notes + '/transcribe', crop('text', PNG_CROP));
+    assert.deepEqual(await text.json(), {body: '영역 전사'});
+    assert.match(requests[2].input[0].content[0].text, /원문 언어/);
+    assert.equal(originals.length, 0);
+
+    state.response = '전체 전사';
+    const full = await call(notes + '/transcribe', {method: 'POST'});
+    assert.deepEqual(await full.json(), {body: '전체 전사'});
+    assert.equal(originals.length, 1);
+    assert.equal(requests[3].input[0].content[1].image_url, 'data:image/jpeg;base64,' + ORIGINAL_BYTES.toString('base64'));
+    assert.match(requests[3].input[0].content[0].text, /추가 설명/);
+    assert.equal(state.row.revision, 9);
+  });
+
+  test(runtime + ' rejects unusable crop requests before AI or Storage sees them', async t => {
+    const {row, originals, requests, call, notes} = fixture(t, runtime);
+    assert.equal((await call(notes + '/transcribe', crop(null, PNG_CROP))).status, 400);
+    assert.equal((await call(notes + '/transcribe', crop('constructor', PNG_CROP))).status, 400);
+    assert.equal((await call(notes + '/transcribe', crop('text', null))).status, 400);
+    assert.equal((await call(notes + '/transcribe', crop('text', JPEG_CROP))).status, 400);
+    assert.equal((await call(notes + '/transcribe', crop(null, null, 'image/webp'))).status, 415);
+    assert.equal((await call(notes + '/transcribe', crop('text', PNG_CROP, 'image/gif'))).status, 415);
+    assert.equal((await call(notes + '/transcribe', crop('text', JPEG_CROP, 'image/jpeg', {'content-length': '2000001'}))).status, 413);
+    assert.equal((await call(notes + '/transcribe', crop('text', new Uint8Array(2_000_001)))).status, 413);
+    row.attachment_type = 'application/pdf';
+    assert.equal((await call(notes + '/transcribe', crop('text', PNG_CROP))).status, 415);
+    row.attachment_key = null;
+    assert.equal((await call(notes + '/transcribe', crop('text', PNG_CROP))).status, 400);
+    assert.equal(requests.length, 0);
+    assert.equal(originals.length, 0);
+  });
+
+  test(runtime + ' binds private file links to the attachment, independent of saves', async t => {
+    const {row, scope, originals, call, notes} = fixture(t, runtime);
+    const response = await call(notes);
+    const {attachment} = await response.json();
+    assert.equal(new URL(attachment.url, HOST).searchParams.get('source'), ORIGINAL_ID);
+    row.revision++;
+    const expectedStatus = runtime === 'supabase' ? 302 : 200;
+    assert.equal((await call(notes + '/file', {source: ORIGINAL_ID})).status, expectedStatus);
+    assert.equal(originals.length, 1);
+
+    row.attachment_key = scope + REPLACEMENT_ID;
+    assert.equal((await call(notes + '/file', {source: ORIGINAL_ID})).status, 409);
+    assert.equal(originals.length, 1, 'A stale link did not read or sign the replacement.');
+    assert.equal((await call(notes + '/file')).status, expectedStatus, 'Legacy file callers still work.');
+    assert.deepEqual(originals, [scope + ORIGINAL_ID, scope + REPLACEMENT_ID]);
+  });
+}

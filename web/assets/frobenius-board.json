@@ -6,5 +6,10 @@
     {"id":"bottom-sum","x":416,"y":279,"w":284,"h":145,"color":"violet","title":"계수를 더하면","text":"−(n+t) − (n+t)(n+t−1)\n= −(n+t)²"}
   ],
   "edges":[{"from":"top-terms","to":"top-sum"},{"from":"bottom-terms","to":"bottom-sum"}],
-  "strokes":[]
+  "strokes":[],
+  "sourceBlocks": [
+    {"id": "frobenius-equation", "type": "math", "title": "미분방정식", "body": "x(x-1)y''+(3x-1)y'+y=0", "page": 1, "rect": {"x": 0.045, "y": 0.182, "w": 0.485, "h": 0.05}},
+    {"id": "frobenius-series", "type": "text", "title": "급수 대입", "body": "급수 형태를 가정하고 미분합니다.", "page": 1, "rect": {"x": 0.045, "y": 0.291, "w": 0.425, "h": 0.042}},
+    {"id": "frobenius-power", "type": "text", "title": "같은 지수끼리 묶기", "body": "$x$의 지수가 같은 항을 모은 다음 계수를 정리합니다.", "page": 1, "rect": {"x": 0.045, "y": 0.394, "w": 0.455, "h": 0.043}}
+  ]
 }

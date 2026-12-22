@@ -30,7 +30,16 @@ const board=$('board-surface'), paths=$('board-lines'), cards=$('board-cards');
 const $workspace=$('workspace'), saveBtn=$('save-note');
 const noteDialog=$('note-dialog'), cardDialog=$('card-dialog'), aiDialog=$('ai-dialog');
 const noteForm=$('note-form'), cardForm=$('card-form');
+const publicationDialog=$('publication-dialog');
+const tabs=['board','source','text','read'];
+const sourceLinks=window.AstraSourceLinks.init({
+  container:$('source-links'),getNote:()=>state.current,onChange:()=>dirty(),
+  canDraft:()=>state.ai,onDraft:(note,block)=>openAI({note,block}),
+});
+$('open-publication').hidden=!useSupabase;
 let editingCard=null, noteDialogMode='new', drag=null, draw=null, scale=1, saveTimer, toastTimer;
+let publication=null, publicationLoading=false;
+let aiTarget=null, aiSequence=0;
 const aiPrompt='이 손필기를 한국어로 원문 순서에 따라 옮겨줘. 풀이 줄과 부호, 첨자를 보존하고 수식은 $...$ 또는 $$...$$ LaTeX로 작성해줘. 판독이 애매한 곳은 [판독 확인], 덧붙인 설명은 [보충]으로 표시해줘.';
 $('ai-prompt').value=aiPrompt;
 
@@ -117,6 +126,19 @@ $('signin-reset').addEventListener('click',()=>{
 
 const clone=(value)=>JSON.parse(JSON.stringify(value));
 const cardById=(id)=>state.current?.board.cards.find(c=>c.id===id);
+const normalized=value=>String(value??'').normalize('NFKC').toLocaleLowerCase();
+const blockList=note=>note.board.sourceBlocks??[];
+
+function searchNote(note, terms){
+  if(!terms.length)return {note};
+  const blocks=blockList(note);
+  const blockText=block=>block.title+' '+block.body;
+  const content=[note.title,note.subject,note.body,...blocks.map(blockText),...note.board.cards.map(c=>c.title+' '+c.text)];
+  const text=normalized(content.join('\n'));
+  if(!terms.every(term=>text.includes(term)))return null;
+  const block=blocks.find(entry=>terms.every(term=>normalized(blockText(entry)).includes(term)));
+  return {note,block};
+}
 
 function renderSidebar(){
   const options=['미분방정식','다변수미적분','딥러닝 기초'];
@@ -129,14 +151,21 @@ function renderSidebar(){
     const mark=item('span');mark.innerHTML=icon(id?'folder':'board');
     button.append(mark,item('span','',label),item('span','count',String(count)));return button;
   }));
-  const term=state.search.trim().toLocaleLowerCase();
-  const filtered=state.notes.filter(n=>(!state.subject||n.subject===state.subject) && (!term||[n.title,n.subject,n.body].some(s=>s.toLocaleLowerCase().includes(term))));
-  $('notes').replaceChildren(...filtered.map(n=>{
+  const terms=normalized(state.search).trim().split(/\s+/).filter(Boolean);
+  const filtered=state.notes.filter(n=>!state.subject||n.subject===state.subject).map(n=>searchNote(n,terms)).filter(Boolean);
+  $('notes').replaceChildren(...filtered.map(({note:n,block})=>{
     const button=item('button','note-item'+(state.current?.id===n.id?' active':''));
     button.type='button';button.dataset.id=n.id;button.title=n.title;
     if(state.current?.id===n.id)button.setAttribute('aria-current','page');
     const mark=item('span');mark.innerHTML=icon('file');
-    button.append(mark,item('span','',n.title));return button;
+    const label=item('span','note-list-label');
+    label.append(item('span','',n.title));
+    if(block){
+      button.dataset.sourceBlock=block.id;
+      const hint=[block.page?'p. '+block.page:'',block.title||block.body.split('\n')[0]].filter(Boolean).join(' · ');
+      label.append(item('small','note-match',hint||'연결 블록'));
+    }
+    button.append(mark,label);return button;
   }));
   if(!filtered.length)$('notes').append(item('p','side-heading','해당 노트가 없어요.'));
 }
@@ -174,7 +203,8 @@ function selectNote(id){
   if(state.busy)return;
   const next=state.notes.find(n=>n.id===id);
   if(!next)return;
-  state.current=next;state.dirty=false;state.change=0;state.tab='board';state.undo=[];state.linkFrom=null;
+  state.current=next;state.dirty=false;state.change=0;
+  state.tab=blockList(next).length?'source':'board';state.undo=[];state.linkFrom=null;
   renderNote();setSidebar(false);
 }
 function updatedNote(row,applyContent){
@@ -222,14 +252,19 @@ function setSidebar(open){
 }
 function setTab(name){
   state.tab=name;
-  for(const x of ['board','text','read']){
+  for(const x of tabs){
     const selected=x===name;
     const tab=document.querySelector('[data-tab="'+x+'"]');
     tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;
     $('view-'+x).hidden=!selected;
   }
+  $('original-panel').hidden=name==='source';
+  $('source-upload').hidden=name!=='source';
+  $('source-upload').textContent=state.current?.attachment?'원본 바꾸기':'원본 업로드';
+  document.querySelector('.note-layout').classList.toggle('source-mode',name==='source');
   if(name==='read')renderReading();
   if(name==='board')resizeBoard();
+  if(name==='source')sourceLinks.render();
 }
 
 const ns='http://www.w3.org/2000/svg';
@@ -254,8 +289,12 @@ function resizeBoard(){
 }
 new ResizeObserver(resizeBoard).observe($('board-stage').parentElement);
 
+function layoutSnapshot(){
+  const {cards,edges,strokes}=state.current.board;
+  return clone({cards,edges,strokes});
+}
 function boardSnapshot(){
-  const now=clone(state.current.board);
+  const now=layoutSnapshot();
   state.undo.push(now);
   if(state.undo.length>20)state.undo.shift();
   $('undo').disabled=false;
@@ -346,7 +385,7 @@ board.addEventListener('pointerdown',ev=>{
     const card=cardById(grip.dataset.grip);
     if(!card)return;
     board.setPointerCapture(ev.pointerId);
-    drag={pointer:ev.pointerId,id:card.id,startX:ev.clientX,startY:ev.clientY,x:card.x,y:card.y,snapshot:clone(state.current.board),moved:false};
+    drag={pointer:ev.pointerId,id:card.id,startX:ev.clientX,startY:ev.clientY,x:card.x,y:card.y,snapshot:layoutSnapshot(),moved:false};
   }
 });
 board.addEventListener('pointermove',ev=>{
@@ -377,7 +416,7 @@ function releasePointer(ev,commit){
   if(drag&&drag.pointer===ev.pointerId){
     if(drag.moved){
       if(commit){state.undo.push(drag.snapshot);if(state.undo.length>20)state.undo.shift();dirty();}
-      else state.current.board=drag.snapshot;
+      else Object.assign(state.current.board,drag.snapshot);
     }
     drag=null;renderBoard();
   }
@@ -385,53 +424,49 @@ function releasePointer(ev,commit){
 board.addEventListener('pointerup',ev=>releasePointer(ev,true));
 board.addEventListener('pointercancel',ev=>releasePointer(ev,false));
 
-function renderInline(node,content){
-  const bits=content.split(/(\$[^$\n]+\$|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60)/g);
-  for(const bit of bits){
-    if(!bit)continue;
-    if(bit.startsWith('$') && bit.endsWith('$') && bit.length>2){
-      const span=item('span');renderMath(span,bit.slice(1,-1),false);node.append(span);
-    }else if(bit.startsWith('**')&&bit.endsWith('**')&&bit.length>4)node.append(item('strong','',bit.slice(2,-2)));
-    else if(bit.charCodeAt(0)===96&&bit.charCodeAt(bit.length-1)===96&&bit.length>2)node.append(item('code','',bit.slice(1,-1)));
-    else node.append(document.createTextNode(bit));
-  }
-}
-function renderMath(node,tex,display){
-  if(window.katex){
-    window.katex.render(tex,node,{displayMode:display,throwOnError:false,trust:false,maxExpand:1000,maxSize:14});
-  }else{node.classList.add('math-fallback');node.textContent=tex;}
-}
 function renderReading(){
-  const out=$('reading');out.replaceChildren();
-  const body=state.current.body.trim();
-  if(!body){out.append(item('p','','전사 편집 탭에 글을 쓰면 여기에 표시돼요.'));return;}
-  const lines=body.split(/\r?\n/);
-  let list=null;
-  for(let i=0;i<lines.length;i++){
-    let text=lines[i].trim();
-    if(!text){list=null;continue;}
-    if(text.startsWith('$$')){
-      list=null;const mathBox=item('div','math-block');
-      let tex=text.slice(2);
-      if(tex.endsWith('$$'))tex=tex.slice(0,-2);
-      else{
-        while(i+1<lines.length){
-          const next=lines[++i], end=next.indexOf('$$');
-          tex+='\n'+(end<0?next:next.slice(0,end));
-          if(end>=0)break;
-        }
-      }
-      renderMath(mathBox,tex.trim(),true);out.append(mathBox);continue;
-    }
-    const header=/^(#{1,4})\s+(.+)$/.exec(text);
-    if(header){list=null;const e=item('h'+header[1].length);renderInline(e,header[2]);out.append(e);continue;}
-    if(/^- /.test(text)){
-      if(!list){list=item('ul');out.append(list);}
-      const e=item('li');renderInline(e,text.slice(2));list.append(e);continue;
-    }
-    list=null;const e=item('p');renderInline(e,text);out.append(e);
-  }
+  const out=$('reading');
+  const headings=window.AstraMarkup.render(out,state.current.body);
+  if(!state.current.body.trim())out.append(item('p','','전사 편집 탭에서 글을 쓰면 여기에 표시돼요.'));
+  const outline=$('reading-outline');
+  outline.hidden=!headings.length;
+  outline.replaceChildren(...headings.map(({label, element})=>{
+    const button=item('button','btn compact',label);
+    button.type='button';
+    button.addEventListener('click',()=>{
+      element.tabIndex=-1;element.focus({preventScroll:true});element.scrollIntoView({block:'nearest'});
+    });
+    return button;
+  }));
+
+  const index=$('reading-sources');
+  const blocks=blockList(state.current);
+  index.hidden=!blocks.length;
+  index.replaceChildren(...blocks.map((block,position)=>{
+    const label=block.title||'연결 블록 '+(position+1);
+    const button=item('button','btn compact',block.page?'p. '+block.page+' · '+label:label);
+    button.type='button';
+    button.addEventListener('click',()=>{setTab('source');sourceLinks.focusBlock(block.id);});
+    return button;
+  }));
 }
+
+function insertTranscript(template){
+  const field=$('transcript');
+  const start=field.selectionStart,end=field.selectionEnd;
+  const selection=field.value.slice(start,end);
+  const defaultText={heading:'소제목',inline:'x^2',display:'x^2 + y^2 = 1'}[template];
+  if(!defaultText)return;
+  const wrap={heading:['\\n\\n## ','\\n'],inline:['$','$'],display:['\\n\\n$$\\n','\\n$$\\n']}[template];
+  const content=selection||defaultText;
+  const insertion=wrap[0]+content+wrap[1];
+  if(field.value.length-(end-start)+insertion.length>field.maxLength&&field.maxLength>0)return;
+  field.setRangeText(insertion,start,end,'end');
+  field.focus();
+  field.setSelectionRange(start+wrap[0].length,start+wrap[0].length+content.length);
+  state.current.body=field.value;dirty();
+}
+
 function openNoteDialog(mode){
   noteDialogMode=mode;noteForm.reset();
   $('note-dialog-title').textContent=mode==='new'?'새 노트':'제목과 과목 편집';
@@ -439,22 +474,120 @@ function openNoteDialog(mode){
   noteForm.elements.title.value=mode==='new'?'':state.current.title;
   noteDialog.showModal();
 }
+
+function renderPublication(value){
+  publication=value;
+  $('publication-current').hidden=!publication;
+  $('publication-revoke').hidden=!publication;
+  $('publication-submit').textContent=publication?'공개본 갱신':'읽기 링크 만들기';
+  $('publication-original').checked=false;
+  if(!publication){
+    $('publication-url').value='';
+    $('publication-status').textContent='현재 비공개예요.';
+    return;
+  }
+  const address=new URL('/read.html',location.origin);
+  address.searchParams.set('share',publication.id);
+  $('publication-url').value=address.href;
+  $('publication-view').href=address.href;
+  const summary=state.dirty||publication.revision!==state.current.revision
+    ?'작업본에 새 편집 내용이 있어요. 공개본을 갱신하면 반영돼요.'
+    :'이 버전이 읽기 링크에 공개돼 있어요.';
+  $('publication-status').textContent=publication.hasOriginal
+    ?summary+' 현재 공개본에는 원본이 포함돼 있어요.' : summary;
+}
+
+function publicationBusy(pending){
+  publicationLoading=pending;
+  $('publication-submit').disabled=pending;
+  $('publication-revoke').disabled=pending;
+  $('publication-original').disabled=pending||!state.current?.attachment;
+}
+
+async function openPublication(){
+  if(!useSupabase||publicationLoading)return;
+  const note=state.current;
+  $('publication-note-title').textContent=note.title;
+  renderPublication(null);
+  $('publication-status').textContent='공개 상태를 불러오는 중…';
+  publicationBusy(true);
+  publicationDialog.showModal();
+  try{
+    const data=await api(endpoint(note.id)+'/publication');
+    if(state.current===note)renderPublication(data.publication);
+  }catch(error){
+    $('publication-status').textContent=error.message;
+  }finally{publicationBusy(false);}
+}
+
+$('publication-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(publicationLoading||!state.current)return;
+  const note=state.current;
+  const includeOriginal=$('publication-original').checked;
+  publicationBusy(true);
+  try{
+    $('publication-status').textContent='저장한 버전을 공개하는 중…';
+    if(!await save()||state.current!==note||state.dirty){
+      $('publication-status').textContent='편집 내용을 저장한 뒤 다시 시도해 주세요.';
+      return;
+    }
+    const result=await api(endpoint(note.id)+'/publication',jsonRequest('POST',{revision:note.revision,includeOriginal}));
+    if(state.current===note)renderPublication(result.publication);
+  }catch(error){$('publication-status').textContent=error.message;}
+  finally{publicationBusy(false);}
+});
+
+$('publication-revoke').addEventListener('click',async()=>{
+  if(publicationLoading||!publication||!state.current)return;
+  if(!window.confirm('이 읽기 링크의 공개를 중지할까요?'))return;
+  const note=state.current;
+  publicationBusy(true);
+  try{
+    const result=await api(endpoint(note.id)+'/publication',{method:'DELETE'});
+    if(state.current===note)renderPublication(result.publication);
+  }catch(error){$('publication-status').textContent=error.message;}
+  finally{publicationBusy(false);}
+});
+
+$('publication-copy').addEventListener('click',async()=>{
+  const link=$('publication-url');
+  try{await navigator.clipboard.writeText(link.value);notify('읽기 링크를 복사했어요.');}
+  catch{link.focus();link.select();notify('선택한 주소를 복사해 주세요.');}
+});
+
 function exportNote(){
   const n=state.current;
   const cards=n.board.cards.length?'\n\n## 풀이 보드\n\n'+n.board.cards.map(c=>'### '+c.title+'\n\n'+c.text).join('\n\n'):'';
+  const blocks=blockList(n);
+  const linked=blocks.length?'\n\n## 원본 연결 블록\n\n'+blocks.map((block,index)=>{
+    const heading=block.title||'블록 '+(index+1);
+    const page=block.page?'\n\n원본 '+block.page+'쪽':'';
+    const body=block.type==='math'&&block.body?'$$\n'+block.body+'\n$$':block.body;
+    return '### '+heading+page+'\n\n'+body;
+  }).join('\n\n'):'';
   const text=n.body.trim()?n.body:'# '+n.title;
-  const url=URL.createObjectURL(new Blob([text+cards+'\n'],{type:'text/markdown;charset=utf-8'}));
+  const url=URL.createObjectURL(new Blob([text+linked+cards+'\n'],{type:'text/markdown;charset=utf-8'}));
   const link=item('a');link.href=url;link.download=(n.title.replace(/[\\/:*?"<>|]/g,'-').trim()||'노트')+'.md';
   link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
 }
 async function upload(file){
   if(!file||!state.current||state.busy)return;
   if(file.size>8_000_000){notify('파일은 8MB까지 올릴 수 있어요.');return;}
+  const note=state.current;
+  if(note.attachment&&blockList(note).some(block=>block.page!==null)
+      &&!window.confirm('기존 블록의 위치 연결을 해제하고 새 원본을 올릴까요?')){
+    $('file-input').value='';return;
+  }
   if(!await save())return;
   state.busy=true;status('업로드 중…');
   try{
     const data=useSupabase?await uploadToSupabase(file):await api(endpoint()+'/file',{method:'PUT',headers:{'content-type':file.type||'application/octet-stream','x-file-name':encodeURIComponent(file.name)},body:file});
-    updatedNote(data,false);renderOriginal();notify('원본을 올렸어요.');
+    window.AstraSourceLinks.detachSourceReferences(note);
+    updatedNote(data,false);renderOriginal();
+    $('source-upload').textContent='원본 바꾸기';
+    sourceLinks.sourceChanged();
+    notify('원본을 올렸어요.');
   }catch(error){notify(error.message);}
   finally{state.busy=false;status(state.dirty?'편집 중':'저장됨');$('file-input').value='';if(state.dirty){clearTimeout(saveTimer);saveTimer=setTimeout(()=>void save(),500);}}
 }
@@ -468,17 +601,41 @@ async function uploadToSupabase(file){
   if(!response.ok)throw new Error('원본을 저장하지 못했어요. 다시 시도해 주세요.');
   return api(endpoint()+'/file',jsonRequest('POST',{path:upload.path,revision:upload.revision,name:file.name}));
 }
-function openAI(){
-  $('ai-info').textContent=state.ai?'노트에 올린 이미지에서 수식과 풀이를 읽어요. 적용하기 전에 전사 결과를 확인할 수 있어요.':'ChatGPT에 원본과 아래 요청을 보내고, 받은 결과를 여기에 붙여넣으세요.';
+function openAI(target=null){
+  aiTarget=target;
+  $('ai-title').textContent=target?'선택 구역 AI 초안':'손필기 AI 전사';
+  $('ai-info').textContent=target?'지정한 사진 구역만 전사해요. 초안을 확인하고 이 블록에 적용하세요.'
+    :(state.ai?'노트에 올린 이미지에서 수식과 풀이를 읽어요. 적용하기 전에 전사 결과를 확인할 수 있어요.':'ChatGPT에 원본과 아래 요청을 보내고, 받은 결과를 여기에 붙여넣으세요.');
+  $('ai-external').hidden=Boolean(target);
   $('ai-run').hidden=!state.ai;
-  $('ai-result').value='';aiDialog.showModal();
+  $('ai-run').textContent=target?'구역 전사':'원본 전사';
+  $('apply-ai').textContent=target?'이 블록에 적용':'전사에 추가';
+  $('ai-result').value=target?.block.body||'';
+  $('ai-result').maxLength=target?4000:100000;
+  $('ai-status').textContent='';
+  aiDialog.showModal();
 }
 async function runAI(){
-  const button=$('ai-run');button.disabled=true;button.textContent='원본을 읽는 중…';
-  try{const data=await api(endpoint()+'/transcribe',{method:'POST'});$('ai-result').value=data.body;}
-  catch(error){notify(error.message);}
-  finally{button.disabled=false;button.textContent='원본 전사';}
+  const operation=++aiSequence;
+  const button=$('ai-run'), apply=$('apply-ai'), target=aiTarget;
+  button.disabled=true;apply.disabled=true;button.textContent='전사하는 중…';
+  $('ai-status').textContent='';
+  try{
+    let options={method:'POST'};
+    if(target){
+      const crop=await window.AstraSourceDraft.crop(target.note.attachment,target.block.rect);
+      if(operation!==aiSequence)return;
+      options={method:'POST',headers:{'content-type':crop.type,'x-astra-region-kind':target.block.type},body:crop};
+    }
+    const data=await api(endpoint(target?.note.id)+'/transcribe',options);
+    if(operation===aiSequence)$('ai-result').value=data.body;
+  }
+  catch(error){if(operation===aiSequence)$('ai-status').textContent=error.message;}
+  finally{
+    if(operation===aiSequence){button.disabled=false;apply.disabled=false;button.textContent=target?'구역 전사':'원본 전사';}
+  }
 }
+aiDialog.addEventListener('close',()=>{aiSequence++;aiTarget=null;$('ai-run').disabled=false;$('apply-ai').disabled=false;});
 async function copyPrompt(){
   try{await navigator.clipboard.writeText(aiPrompt);notify('전사 요청을 복사했어요.');}
   catch{$('ai-prompt').focus();$('ai-prompt').select();notify('선택한 요청을 복사해 주세요.');}
@@ -531,8 +688,8 @@ cardForm.addEventListener('submit',ev=>{
 });
 document.querySelector('.tabs').addEventListener('keydown',ev=>{
   if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;
-  const choices=['board','text','read'], idx=choices.indexOf(state.tab);
-  const next=choices[(idx+(ev.key==='ArrowRight'?1:2))%3];
+  const idx=tabs.indexOf(state.tab);
+  const next=tabs[(idx+tabs.length+(ev.key==='ArrowRight'?1:-1))%tabs.length];
   ev.preventDefault();setTab(next);document.querySelector('[data-tab="'+next+'"]').focus();
 });
 document.addEventListener('click',async ev=>{
@@ -540,7 +697,14 @@ document.addEventListener('click',async ev=>{
   const filter=ev.target.closest('[data-subject]');
   if(filter){state.subject=filter.dataset.subject;renderSidebar();return;}
   const entry=ev.target.closest('.note-item');
-  if(entry){if(entry.dataset.id===state.current?.id){setSidebar(false);return;}if(await save())selectNote(entry.dataset.id);return;}
+  if(entry){
+    if(entry.dataset.id!==state.current?.id&&await save())selectNote(entry.dataset.id);
+    if(entry.dataset.id===state.current?.id){
+      setSidebar(false);
+      if(entry.dataset.sourceBlock){setTab('source');sourceLinks.focusBlock(entry.dataset.sourceBlock);}
+    }
+    return;
+  }
   const tab=ev.target.closest('[data-tab]');if(tab&&state.current){setTab(tab.dataset.tab);return;}
   const requestedMode=ev.target.closest('[data-mode]');if(requestedMode&&state.current){setMode(requestedMode.dataset.mode);return;}
   const e=ev.target.closest('[data-action]'), action=e?.dataset.action;
@@ -548,10 +712,12 @@ document.addEventListener('click',async ev=>{
   if(action==='new-note'){if($workspace.hidden){notify('노트 저장소에 연결한 뒤 만들 수 있어요.');return;}openNoteDialog('new');return;}
   if(!state.current)return;
   if(action==='note-details')openNoteDialog('edit');
+  else if(action==='publication')await openPublication();
   else if(action==='download')exportNote();
+  else if(action==='insert-transcript')insertTranscript(e.dataset.template);
   else if(action==='upload')$('file-input').click();
   else if(action==='add-card')newCard();
-  else if(action==='undo'&&state.undo.length){state.current.board=state.undo.pop();renderBoard();dirty();}
+  else if(action==='undo'&&state.undo.length){Object.assign(state.current.board,state.undo.pop());renderBoard();dirty();}
   else if(action==='delete-card'&&editingCard){
     boardSnapshot();const current=state.current.board;
     current.cards=current.cards.filter(c=>c.id!==editingCard);
@@ -562,10 +728,18 @@ document.addEventListener('click',async ev=>{
   else if(action==='transcribe')await runAI();
   else if(action==='apply-ai'){
     let text=$('ai-result').value.trim();
-    if(!text){notify('변환한 글을 입력해 주세요.');return;}
-    text=text.replace(/^\x60{3}(?:markdown|md)?\s*\n/i,'').replace(/\n\x60{3}\s*$/,'');
+    if(!text){$('ai-status').textContent='변환한 글을 입력해 주세요.';return;}
+    text=text.replace(/^\x60{3}(?:markdown|md|latex|tex)?\s*\n/i,'').replace(/\n\x60{3}\s*$/,'');
+    if(aiTarget){
+      const {note,block}=aiTarget;
+      if(state.current!==note||!blockList(note).includes(block)){$('ai-status').textContent='편집할 구역을 다시 선택해 주세요.';return;}
+      if(block.type==='math')text=text.replace(/^\$\$([\s\S]+)\$\$$/,'$1').trim();
+      if(text.length>4000){$('ai-status').textContent='구역 하나에는 최대 4,000자까지 넣을 수 있어요.';return;}
+      block.body=text;
+      aiDialog.close();sourceLinks.focusBlock(block.id);dirty();return;
+    }
     const addition=[state.current.body.trimEnd(),text].filter(Boolean).join('\n\n');
-    if(addition.length>100000){notify('노트가 너무 길어요. 새 노트에 붙여넣어 주세요.');return;}
+    if(addition.length>100000){$('ai-status').textContent='노트가 너무 길어요. 새 노트에 붙여넣어 주세요.';return;}
     state.current.body=addition;$('transcript').value=addition;aiDialog.close();setTab('text');dirty();
   }else{
     const edit=ev.target.closest('[data-edit-card]');if(edit){editCard(edit.dataset.editCard);return;}

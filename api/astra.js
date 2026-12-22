@@ -1,5 +1,6 @@
 import {authRequired, authRoute, failure, getSession, setSession, supabaseConfig} from '../server/supabase.js';
 import {notesRoute} from '../server/notes.js';
+import {publicationRoute, publicNoteRoute} from '../server/sharing.js';
 
 export async function handle(request, env = process.env) {
     try {
@@ -9,9 +10,11 @@ export async function handle(request, env = process.env) {
       }
       const route = url.searchParams.get('route') || '';
       const auth = /^auth\/(code|verify|logout)$/.exec(route);
-      const note = /^notes(?:\/([a-z0-9-]{1,55})(?:\/(file|upload|transcribe))?)?$/i.exec(route);
-      if (!auth && !note) return failure(404, '요청을 찾을 수 없어요.');
+      const note = /^notes(?:\/([a-z0-9-]{1,55})(?:\/(file|upload|transcribe|publication))?)?$/i.exec(route);
+      const publicNote = /^public\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(original))?$/i.exec(route);
+      if (!auth && !note && !publicNote) return failure(404, '요청을 찾을 수 없어요.');
       const config = supabaseConfig(env);
+      if (publicNote) return await publicNoteRoute(request, config, publicNote[1], Boolean(publicNote[2]));
       if (auth) return await authRoute(request, config, auth[1]);
       const session = await getSession(request, config);
       if (!session?.user?.id || !session.user.email) return authRequired();
@@ -20,7 +23,9 @@ export async function handle(request, env = process.env) {
         const conflict = failure(409, '로그인 계정이 바뀌었어요. 이전 이메일로 다시 로그인해 주세요.');
         return session.rotated ? setSession(conflict, session.rotated) : conflict;
       }
-      const response = await notesRoute(request, env, config, session, note[1], note[2]);
+      const response = note[2] === 'publication'
+        ? await publicationRoute(request, config, session, note[1])
+        : await notesRoute(request, env, config, session, note[1], note[2]);
       return session.rotated ? setSession(response, session.rotated) : response;
     } catch (error) {
       if (error instanceof SyntaxError) return failure(400, '입력 형식을 확인해 주세요.');

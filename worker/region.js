@@ -1,0 +1,124 @@
+const MAX_REGION_BYTES = 2_000_000;
+const CROP_TYPES = new Set(['image/png', 'image/jpeg']);
+const TRANSCRIBE = '한국어로 이 손필기를 원문의 순서대로 전사해 주세요. 제목과 본문은 Markdown, 인라인 수식은 $...$, 독립 수식은 $$...$$ LaTeX로 쓰세요. 풀이 줄과 부호, 첨자를 보존하세요. 불명확한 곳에는 [판독 확인]을 적으세요. 추가 설명에는 [보충]을 붙이세요. Markdown을 코드 펜스로 감싸지 마세요.';
+const CROP_PROMPTS = {
+  text: '선택한 손필기 영역의 글만 읽어서 원문 언어와 줄 순서대로 전사해 주세요. 부호와 띄어쓰기, 수식의 첨자를 보존하세요. 수식에는 LaTeX를 쓰고 인라인 수식은 $...$로 묶으세요. 흐리거나 잘린 부분에는 [판독 확인]을 적고 내용을 추측하거나 설명을 추가하지 마세요. 코드 펜스 없이 초안만 주세요.',
+  math: '선택한 영역의 수식만 보이는 순서대로 LaTeX로 전사해 주세요. 부호, 위첨자, 아래첨자, 줄 순서와 정렬을 유지하세요. 여러 줄은 aligned 환경을 사용하세요. 불명확하거나 잘린 부분은 \\text{[판독 확인]}으로 적으세요. 계산을 이어 풀거나 고치지 마세요. 달러 기호, 표시 수식 구분자, 코드 펜스, 설명 없이 LaTeX 본문만 주세요.',
+  figure: '선택한 그림 영역에 보이는 글자, 기호와 숫자를 원문 그대로 적어 주세요. 위치나 연결선이 분명하게 보일 때는 짧은 문장으로 관계를 덧붙이세요. 원문에 없는 설명은 추가하지 말고, 흐리거나 잘린 표식에는 [판독 확인]이라고 적으세요. 코드 펜스 없이 초안만 주세요.',
+};
+
+function reply(value, status = 200) {
+  return Response.json(value, {
+    status,
+    headers: {'cache-control': 'no-store', 'x-content-type-options': 'nosniff'},
+  });
+}
+
+const fail = (status, error) => reply({error}, status);
+
+export function imageDataUrl(bytes, type) {
+  const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let binary = '';
+  for (let offset = 0; offset < data.length; offset += 32768) {
+    binary += String.fromCharCode(...data.subarray(offset, offset + 32768));
+  }
+  return 'data:' + type + ';base64,' + btoa(binary);
+}
+
+function hasSignature(bytes, type) {
+  if (type === 'image/png') {
+    return bytes.length >= 24
+      && [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]
+        .every((value, index) => bytes[index] === value);
+  }
+  return bytes.length >= 5 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+    && bytes[bytes.length - 2] === 255 && bytes[bytes.length - 1] === 217;
+}
+
+async function readRegionBytes(body) {
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      size += value.length;
+      if (size > MAX_REGION_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return bytes;
+}
+
+export async function selectedRegion(request) {
+  const kind = request.headers.get('x-astra-region-kind');
+  const type = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+  if (!request.body && kind === null && !type?.startsWith('image/')) return null;
+  if (!CROP_TYPES.has(type)) return fail(415, '선택 영역은 PNG 또는 JPEG 이미지로 보내 주세요.');
+  if (!Object.hasOwn(CROP_PROMPTS, kind)) return fail(400, '선택 영역의 종류를 확인해 주세요.');
+  if (!request.body) return fail(400, '선택 영역 이미지가 비어 있어요.');
+  if (Number(request.headers.get('content-length')) > MAX_REGION_BYTES) {
+    return fail(413, '선택 영역 이미지는 최대 2 MB까지 보낼 수 있어요.');
+  }
+  let bytes;
+  try {
+    bytes = await readRegionBytes(request.body);
+  } catch {
+    return fail(400, '선택 영역 이미지를 읽지 못했어요. 다시 선택해 주세요.');
+  }
+  if (!bytes) return fail(413, '선택 영역 이미지는 최대 2 MB까지 보낼 수 있어요.');
+  if (!hasSignature(bytes, type)) return fail(400, '선택 영역 이미지 형식을 확인해 주세요.');
+  return {kind, image: imageDataUrl(bytes, type)};
+}
+
+function bareMath(text) {
+  const fenced = /^\x60{3}(?:latex|tex|math)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60{3}$/i.exec(text);
+  const result = fenced ? fenced[1].trim() : text;
+  for (const [start, end] of [['$$', '$$'], ['\\[', '\\]'], ['\\(', '\\)'], ['$', '$']]) {
+    if (result.startsWith(start) && result.endsWith(end) && result.length >= start.length + end.length) {
+      return result.slice(start.length, -end.length).trim();
+    }
+  }
+  return result;
+}
+
+export async function requestTranscription(env, {image, kind}) {
+  const prompt = kind ? CROP_PROMPTS[kind] : TRANSCRIBE;
+  let answer;
+  try {
+    answer = await fetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: {authorization: 'Bearer ' + env.OPENAI_API_KEY, 'content-type': 'application/json'},
+      body: JSON.stringify({
+        model: env.OPENAI_VISION_MODEL || 'gpt-4.1-mini',
+        store: false,
+        max_output_tokens: 5000,
+        input: [{role: 'user', content: [
+          {type: 'input_text', text: prompt},
+          {type: 'input_image', image_url: image, detail: 'high'},
+        ]}],
+      }),
+      signal: AbortSignal.timeout(70000),
+    });
+  } catch {
+    return fail(502, 'AI 연결에 실패했어요. 다시 시도해 주세요.');
+  }
+  if (!answer.ok) return fail(502, 'AI에서 전사 결과를 받지 못했어요. 연결 설정과 사용량을 확인해 주세요.');
+  const data = await answer.json().catch(() => null);
+  const text = (data?.output || []).flatMap(item => item.content || [])
+    .filter(part => part.type === 'output_text').map(part => part.text).join('\n').trim();
+  const body = kind === 'math' ? bareMath(text) : text;
+  return body ? reply({body}) : fail(502, '전사 결과가 비어 있어요. 입력 이미지를 확인해 주세요.');
+}

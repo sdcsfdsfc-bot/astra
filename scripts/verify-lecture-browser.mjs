@@ -1,0 +1,374 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFile} from 'node:fs/promises';
+import {fileURLToPath} from 'node:url';
+import {extname, resolve, sep} from 'node:path';
+import {chromium} from 'playwright';
+
+const siteRoot = resolve(fileURLToPath(new URL('../dist/vercel/', import.meta.url)));
+const originalBytes = await readFile(resolve(siteRoot, 'sample/frobenius.png'));
+const account = {id: '10000000-0000-4000-8000-000000000001', email: 'owner@example.test'};
+const share = '20000000-0000-4000-8000-000000000001';
+const noteTitle = '미분방정식 7강';
+const mathTitle = '라플라스 핵심식';
+const textTitle = '복습 순서 요약';
+const privateTitle = '공개 뒤 비공개 메모';
+const searchTerm = '적분천이규칙';
+const routeUrl = route => '/api/astra?' + new URLSearchParams({route});
+const source = {type: 'image/png', name: '패드 필기.png', url: routeUrl('notes/lecture/file')};
+const draft = {
+  id: 'lecture',
+  title: noteTitle,
+  subject: '미분방정식',
+  body: '## 읽기 전 확인\n\n수식과 손필기 원본을 함께 읽어 보세요.',
+  board: {
+    cards: [{id: 'example-card', title: '핵심 메모', text: '처음부터 끝까지', x: 50, y: 34, w: 224, h: 106, color: 'mint'}],
+    edges: [],
+    strokes: [],
+  },
+  revision: 1,
+  attachment: {...source},
+};
+let publication = null;
+let snapshot = null;
+const evidence = {requests: [], persisted: [], published: []};
+const serverErrors = [];
+const mime = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+};
+const staticHeaders = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+};
+
+function send(response, status, value, extra = {}) {
+  response.writeHead(status, {
+    ...staticHeaders,
+    'content-type': 'application/json; charset=utf-8',
+    ...extra,
+  });
+  response.end(Buffer.isBuffer(value) ? value : JSON.stringify(value));
+}
+
+async function bodyOf(request) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+}
+
+async function api(request, response, url) {
+  const route = url.searchParams.get('route');
+  const method = request.method;
+  const owner = String(request.headers.cookie || '').split(/;\s*/).includes('astra-browser-fixture=owner');
+  evidence.requests.push({route, method, owner});
+
+  if (route === 'auth/code' && method === 'POST') {
+    assert.deepEqual(await bodyOf(request), {email: account.email});
+    return send(response, 200, {});
+  }
+  if (route === 'auth/verify' && method === 'POST') {
+    assert.deepEqual(await bodyOf(request), {email: account.email, code: '246810'});
+    return send(response, 200, {}, {'set-cookie': 'astra-browser-fixture=owner; HttpOnly; SameSite=Lax; Path=/'});
+  }
+
+  if (route === 'public/' + share || route === 'public/' + share + '/original') {
+    if (method !== 'GET') return send(response, 405, {error: '읽기 전용입니다.'});
+    if (!publication) return send(response, 404, {error: '공개본을 찾을 수 없어요.'});
+    if (route.endsWith('/original')) {
+      if (!publication.hasOriginal) return send(response, 404, {error: '공개 원본을 찾을 수 없어요.'});
+      return send(response, 200, originalBytes, {'content-type': 'image/png'});
+    }
+    return send(response, 200, {note: snapshot});
+  }
+
+  if (!owner) return send(response, 401, {code: 'AUTH_REQUIRED'});
+  if (route === 'notes' && method === 'GET') {
+    return send(response, 200, {account, aiAvailable: false, notes: [draft]});
+  }
+  if (route === 'notes/lecture/file' && method === 'GET') {
+    return send(response, 200, originalBytes, {'content-type': 'image/png'});
+  }
+  if (route === 'notes/lecture' && method === 'PATCH') {
+    assert.equal(request.headers['x-astra-account'], account.id);
+    const changes = await bodyOf(request);
+    if (draft.revision !== changes.revision) return send(response, 409, {error: '저장 충돌'});
+    for (const key of ['title', 'subject', 'body', 'board']) draft[key] = changes[key];
+    draft.revision++;
+    evidence.persisted.push(structuredClone(draft));
+    return send(response, 200, draft);
+  }
+  if (route === 'notes/lecture/publication') {
+    assert.equal(request.headers['x-astra-account'], account.id);
+    if (method === 'GET') return send(response, 200, {publication});
+    if (method === 'POST') {
+      const {revision, includeOriginal} = await bodyOf(request);
+      if (revision !== draft.revision) return send(response, 409, {error: '공개할 저장 버전이 다릅니다.'});
+      assert.equal(typeof includeOriginal, 'boolean');
+      const publishedAt = '2026-01-04T08:00:00Z';
+      publication = {id: share, revision, publishedAt, hasOriginal: includeOriginal};
+      snapshot = {
+        ...structuredClone(draft), id: share, publishedAt,
+        attachment: includeOriginal ? {...source, url: routeUrl('public/' + share + '/original')} : null,
+      };
+      evidence.published.push({revision, includeOriginal});
+      return send(response, 200, {publication});
+    }
+    if (method === 'DELETE') {
+      publication = snapshot = null;
+      return send(response, 200, {publication});
+    }
+  }
+  return send(response, 404, {error: '테스트에 정의되지 않은 요청이에요.'});
+}
+
+const server = createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url, 'http://127.0.0.1');
+    if (url.pathname === '/api/astra') return await api(request, response, url);
+    const path = resolve(siteRoot, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
+    const contentType = mime[extname(path)];
+    if (!path.startsWith(siteRoot + sep) || !contentType) {
+      return send(response, 404, {error: '파일을 찾을 수 없어요.'});
+    }
+    return send(response, 200, await readFile(path), {'content-type': contentType});
+  } catch (error) {
+    serverErrors.push(error);
+    if (!response.headersSent) send(response, 500, {error: error.message});
+    else response.end();
+  }
+});
+
+async function start() {
+  await new Promise((fulfill, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', fulfill);
+  });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function browserContext(browser, options, errors, label) {
+  const context = await browser.newContext(options);
+  // The app's plain-text math fallback keeps this smoke test hermetic.
+  await context.route('https://cdn.jsdelivr.net/**', route => route.abort());
+  context.setDefaultTimeout(8000);
+  const page = await context.newPage();
+  page.on('pageerror', error => errors.push(label + ': ' + error.message));
+  return {context, page};
+}
+
+async function sourceSection(page) {
+  await page.getByRole('tab', {name: '원본 연결', exact: true}).click();
+  const section = page.locator('#view-source');
+  await section.waitFor({state: 'visible'});
+  return section;
+}
+
+function action(scope, name) {
+  return scope.getByRole('button', {name, exact: true});
+}
+
+async function titles(section) {
+  return section.getByRole('list', {name: '정리 순서'}).locator('.sl-list-name').allTextContents();
+}
+
+async function assertNoHorizontalOverflow(page, viewport) {
+  const dimensions = await page.evaluate(() => ({
+    document: document.documentElement.scrollWidth,
+    viewport: document.documentElement.clientWidth,
+  }));
+  assert.ok(dimensions.document <= dimensions.viewport + 1, viewport + ' overflows horizontally: ' + JSON.stringify(dimensions));
+}
+
+async function clickAt(target, x, y) {
+  const bounds = await target.boundingBox();
+  assert.ok(bounds && bounds.width > 25 && bounds.height > 25, 'photo overlay has usable dimensions');
+  await target.click({position: {x: Math.floor(bounds.width * x), y: Math.floor(bounds.height * y)}});
+}
+
+function closeTo(actual, expected, label) {
+  assert.ok(Math.abs(actual - expected) < 0.025, label + ' expected ' + expected + ', received ' + actual);
+}
+
+async function saveOwner(page) {
+  await page.waitForFunction(() => document.getElementById('save-status')?.textContent === '저장됨');
+}
+
+async function signIn(page, origin) {
+  await page.goto(origin);
+  const login = page.getByRole('region', {name: '로그인', exact: true});
+  await login.getByLabel('이메일', {exact: true}).fill(account.email);
+  await action(login, '코드 받기').click();
+  await login.getByLabel('이메일 인증 코드').fill('246810');
+  await action(login, '로그인').click();
+  await page.getByRole('heading', {name: noteTitle, exact: true, level: 1}).waitFor({state: 'visible'});
+  await page.getByText(account.email, {exact: true}).waitFor({state: 'visible'});
+}
+
+async function editAndAnchor(page) {
+  const source = await sourceSection(page);
+  await action(source, '수식 추가').click();
+  await source.getByLabel('구역 제목').fill(mathTitle);
+  await action(source, '분수').click();
+  assert.equal(await source.getByLabel('LaTeX 수식').inputValue(), '\\frac{a}{b}');
+  await source.getByLabel('LaTeX 수식').fill('\\frac{F(s)}{s}');
+  assert.equal(await source.locator('.sl-math-preview').innerText(), '\\frac{F(s)}{s}');
+
+  await action(source, '사진에서 범위 지정').click();
+  const picker = action(source, '사진에서 모서리 선택');
+  await clickAt(picker, 0.67, 0.72);
+  await clickAt(picker, 0.15, 0.20);
+  await source.locator('.sl-region').waitFor({state: 'visible'});
+
+  await action(source, '텍스트 추가').click();
+  await source.getByLabel('구역 제목').fill(textTitle);
+  await source.getByLabel('내용', {exact: true}).fill(searchTerm + '을 다시 확인한다.');
+  await action(source, '앞으로').click();
+  assert.deepEqual(await titles(source), [textTitle, mathTitle]);
+  await saveOwner(page);
+
+  const blocks = draft.board.sourceBlocks;
+  assert.deepEqual(blocks.map(block => block.title), [textTitle, mathTitle]);
+  assert.equal(blocks[0].body, searchTerm + '을 다시 확인한다.');
+  assert.equal(blocks[1].body, '\\frac{F(s)}{s}');
+  assert.equal(blocks[1].page, 1);
+  closeTo(blocks[1].rect.x, 0.15, 'anchor x');
+  closeTo(blocks[1].rect.y, 0.20, 'anchor y');
+  closeTo(blocks[1].rect.w, 0.52, 'anchor width');
+  closeTo(blocks[1].rect.h, 0.52, 'anchor height');
+}
+
+async function reloadAndSearch(page) {
+  await page.reload();
+  await page.locator('#view-source').waitFor({state: 'visible'});
+  assert.deepEqual(await titles(page.locator('#view-source')), [textTitle, mathTitle]);
+  await page.getByRole('tab', {name: '보드', exact: true}).click();
+
+  await page.getByRole('searchbox', {name: '노트 검색'}).fill(searchTerm);
+  const match = page.locator('#notes').getByRole('button', {name: new RegExp(textTitle)});
+  assert.match(await match.innerText(), new RegExp(textTitle));
+  await match.click();
+  const region = page.locator('#view-source');
+  await region.waitFor({state: 'visible'});
+  assert.equal(await region.getByLabel('구역 제목').inputValue(), textTitle);
+  assert.equal(await region.getByLabel('내용', {exact: true}).inputValue(), searchTerm + '을 다시 확인한다.');
+}
+
+async function openPublication(page) {
+  await action(page, '공유').click();
+  const dialog = page.getByRole('dialog', {name: '읽기 링크 공유'});
+  await dialog.waitFor({state: 'visible'});
+  return dialog;
+}
+
+async function publish(page, origin) {
+  const dialog = await openPublication(page);
+  await dialog.getByText('현재 비공개예요.', {exact: true}).waitFor({state: 'visible'});
+  const includeOriginal = dialog.getByRole('checkbox', {name: '손필기 원본도 포함'});
+  assert.equal(await includeOriginal.isChecked(), false, 'original publication is opt-in');
+  await includeOriginal.check();
+  await action(dialog, '읽기 링크 만들기').click();
+  const address = dialog.getByLabel('공개본 주소');
+  await address.waitFor({state: 'visible'});
+  const url = origin + '/read.html?share=' + share;
+  assert.equal(await address.inputValue(), url);
+  assert.equal(await dialog.getByRole('link', {name: '공개본 보기'}).getAttribute('href'), url);
+  assert.equal(await dialog.getByRole('link', {name: '공개본 보기'}).getAttribute('target'), '_blank');
+  assert.deepEqual(evidence.published, [{revision: draft.revision, includeOriginal: true}]);
+  await action(dialog, '닫기').click();
+  return url;
+}
+
+async function readPublication(viewer, url) {
+  await viewer.goto(url);
+  await viewer.getByRole('heading', {name: noteTitle, exact: true, level: 1}).waitFor({state: 'visible'});
+  assert.deepEqual(await viewer.locator('#reader-section-list').getByRole('heading', {level: 3}).allTextContents(), [textTitle, mathTitle]);
+  const outline = viewer.locator('#reader-outline');
+  await outline.getByRole('link', {name: mathTitle, exact: true}).click();
+  await viewer.waitForURL(url => url.hash.startsWith('#source-'));
+  await action(viewer, mathTitle + '의 원본 위치 보기').click();
+  const mask = viewer.locator('.reader-mask');
+  await mask.waitFor({state: 'visible'});
+  closeTo(await mask.evaluate(element => parseFloat(element.style.width) / 100), draft.board.sourceBlocks[1].rect.w, 'public anchor width');
+  assert.equal(await viewer.getByRole('button', {name: '저장', exact: true}).count(), 0);
+  assert.equal(await viewer.locator('[contenteditable]:not([contenteditable="false"]), textarea, #email-login').count(), 0);
+}
+
+let browser;
+const browserErrors = [];
+try {
+  const origin = await start();
+  browser = await chromium.launch();
+  const {context: ownerContext, page: ownerPage} = await browserContext(
+    browser, {viewport: {width: 1360, height: 960}}, browserErrors, 'desktop owner',
+  );
+  await signIn(ownerPage, origin);
+  await editAndAnchor(ownerPage);
+  await assertNoHorizontalOverflow(ownerPage, 'desktop source editor');
+  await reloadAndSearch(ownerPage);
+  const sharedUrl = await publish(ownerPage, origin);
+
+  const {context: visitor, page: viewer} = await browserContext(browser, {
+    viewport: {width: 820, height: 1180}, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+  }, browserErrors, 'iPad size reader');
+  const forbidden = await visitor.request.get(origin + routeUrl('notes'));
+  assert.equal(forbidden.status(), 401);
+  await readPublication(viewer, sharedUrl);
+  await assertNoHorizontalOverflow(viewer, 'iPad size reader');
+  const patch = await visitor.request.patch(origin + routeUrl('public/' + share), {data: {title: '수정'}});
+  assert.equal(patch.status(), 405);
+  assert.ok(evidence.requests.some(request => request.route === 'public/' + share && request.method === 'GET' && !request.owner));
+  assert.ok(evidence.requests.some(request => request.route === 'public/' + share + '/original' && !request.owner));
+  assert.ok(!evidence.requests.some(request => request.route === 'notes/lecture/file' && !request.owner));
+
+  await ownerPage.locator('#view-source').getByLabel('구역 제목').fill(privateTitle);
+  await saveOwner(ownerPage);
+  assert.equal(draft.board.sourceBlocks[0].title, privateTitle);
+  await viewer.reload();
+  await viewer.getByRole('heading', {name: textTitle, exact: true, level: 3}).waitFor({state: 'visible'});
+  assert.equal(await viewer.getByRole('heading', {name: privateTitle, exact: true}).count(), 0);
+
+  const {page: phone} = await browserContext(browser, {
+    viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
+    storageState: await ownerContext.storageState(),
+  }, browserErrors, '390px owner');
+  await phone.goto(origin);
+  const mobileSource = phone.locator('#view-source');
+  await mobileSource.waitFor({state: 'visible'});
+  assert.deepEqual(await titles(mobileSource), [privateTitle, mathTitle]);
+  await mobileSource.getByRole('button', {name: new RegExp(mathTitle)}).tap();
+  assert.equal(await mobileSource.getByLabel('구역 제목').inputValue(), mathTitle);
+  await mobileSource.locator('.sl-region').waitFor({state: 'visible'});
+  await assertNoHorizontalOverflow(phone, '390px source editor');
+  await action(phone, '노트 목록 열기').tap();
+  await phone.getByRole('searchbox', {name: '노트 검색'}).fill(searchTerm);
+  await phone.locator('#notes').getByRole('button', {name: new RegExp(privateTitle)}).tap();
+  assert.equal(await mobileSource.getByLabel('구역 제목').inputValue(), privateTitle);
+
+  const dialog = await openPublication(ownerPage);
+  await dialog.getByText('작업본에 새 편집 내용이 있어요. 공개본을 갱신하면 반영돼요.', {exact: true}).waitFor({state: 'visible'});
+  ownerPage.once('dialog', modal => modal.accept());
+  await action(dialog, '공개 중지').click();
+  await dialog.getByText('현재 비공개예요.', {exact: true}).waitFor({state: 'visible'});
+  await viewer.reload();
+  await viewer.getByText('공유가 중지되었거나 사용할 수 없는 링크예요.', {exact: true}).waitFor({state: 'visible'});
+
+  assert.deepEqual(browserErrors, [], 'browser JavaScript errors');
+  assert.deepEqual(serverErrors.map(error => error.message), [], 'fixture server errors');
+  assert.ok(evidence.persisted.length >= 2, 'draft round trips reached the fixture server');
+  console.log('Astra browser smoke passed for desktop editing, 390px touch, iPad layout, snapshots and read-only sharing.');
+} catch (error) {
+  if (browserErrors.length) console.error('Browser errors:', browserErrors);
+  if (serverErrors.length) console.error('Mock API errors:', serverErrors.map(error => error.message));
+  throw error;
+} finally {
+  try {
+    await browser?.close();
+  } finally {
+    if (server.listening) await new Promise(resolve => server.close(resolve));
+  }
+}

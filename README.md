@@ -2,12 +2,21 @@
 
 손필기 원본과 풀이 보드를 나란히 보고, 과목별로 노트를 편집하는 웹사이트입니다. PC와 iPad에서 같은 이메일로 로그인하면 노트와 첨부를 이어서 볼 수 있습니다.
 
+## 필기 정리와 공유
+
+1. 사진이나 PDF를 올린 뒤 **원본 연결**에서 텍스트, 수식, 그림 설명 블록을 추가합니다. 사진은 두 모서리를 눌러 구역을 정하고, PDF는 원본 쪽 번호를 지정합니다.
+2. 블록은 각각 고치고 순서를 바꿀 수 있습니다. 검색창에서는 과목, 전사, 연결 블록의 제목과 내용을 찾을 수 있습니다. 읽기 탭은 전사 제목과 원본 연결 블록을 탐색할 수 있게 보여줍니다.
+3. AI를 연결했다면 사진에서 지정한 구역을 **선택 구역 AI 초안**으로 전사할 수 있습니다. 초안을 수정한 뒤 블록에 적용합니다.
+4. Vercel 배포에서는 **공유**를 눌러 저장된 버전의 읽기 링크를 만들 수 있습니다. 이후 편집은 **공개본 갱신**을 눌렀을 때 반영됩니다. 선택한 경우에만 3MB 이하 원본을 공개본에 복사합니다. 사진은 공개 페이지에서 볼 수 있고 PDF는 내려받아 해당 쪽을 확인할 수 있습니다.
+
+해외 서비스와 실제 강의 사이트에서 참고한 패턴은 [강의 필기 사례와 설계 비교](docs/lecture-notes-research.md)에 정리했습니다.
+
 ## Supabase와 Vercel 설정
 
 ### 1. Supabase 프로젝트 만들기
 
 1. [Supabase Dashboard](https://supabase.com/dashboard)에서 기존 계정으로 로그인하고 **New project**로 Astra 전용 프로젝트를 만듭니다.
-2. **SQL Editor → New query**에서 [Astra SQL](supabase/migrations/0001_astra.sql) 전체를 붙이고 **Run**합니다. 노트 테이블, 사용자별 접근 정책, 비공개 첨부 버킷을 만듭니다.
+2. **SQL Editor → New query**에서 [0001 노트와 파일](supabase/migrations/0001_astra.sql), [0002 읽기 링크](supabase/migrations/0002_astra_publications.sql), [0003 원본 연결](supabase/migrations/0003_astra_source_blocks.sql)을 번호 순서대로 각각 실행합니다. 0001이 적용된 프로젝트는 0002와 0003을 실행합니다.
 3. **Authentication → Sign In / Providers**에서 Email을 켜고 **Allow new users to sign up**을 끕니다. **Authentication → Users → Add user → Create new user**에서 본인 이메일의 사용자를 생성합니다. 암호 입력란이 있으면 임의의 강한 암호를 쓰고, **Auto Confirm User** 옵션이 있다면 본인 주소에 체크합니다. Astra 화면에서는 이메일 코드로 로그인합니다.
 4. **Authentication → Email Templates → Magic Link**의 HTML에 `{{ .Token }}`을 넣고 저장합니다. Astra 화면은 메일에 들어 있는 숫자 코드를 받습니다. 예를 들어 `<p>Astra 로그인 코드 {{ .Token }}</p>`를 사용합니다.
 5. 기본 메일 발송은 Supabase 조직에 등록된 이메일로만 테스트할 수 있습니다. 개인 사용 중에도 대상이나 발송 한도가 부족하면 [SMTP 설정](https://supabase.com/docs/guides/auth/auth-smtp)을 연결합니다.

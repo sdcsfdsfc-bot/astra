@@ -1,3 +1,5 @@
+import {validBoard} from '../worker/board.js';
+import {imageDataUrl, requestTranscription, selectedRegion} from '../worker/region.js';
 import {readFile} from 'node:fs/promises';
 import {failure, json, supabase} from './supabase.js';
 
@@ -19,7 +21,11 @@ const sample = {
 function present(row) {
   let attachment = null;
   if (row.attachment_key) {
-    const query = new URLSearchParams({route: 'notes/' + row.id + '/file', v: String(row.revision)});
+    const query = new URLSearchParams({
+      route: 'notes/' + row.id + '/file',
+      v: String(row.revision),
+      source: row.attachment_key.split('/').at(-1),
+    });
     attachment = {name: row.attachment_name, type: row.attachment_type, url: '/api/astra?' + query};
   } else if (row.id === sample.id) {
     attachment = {name: '연습용 풀이 예제.png', type: 'image/png', url: '/sample/frobenius.png'};
@@ -49,6 +55,10 @@ async function removeFile(requestSupabase, path) {
 
 async function fileRoute(request, config, requestSupabase, owner, row, action) {
   if (action === 'file' && request.method === 'GET') {
+    const source = new URL(request.url).searchParams.get('source');
+    if (source !== null && source !== row.attachment_key?.split('/').at(-1)) {
+      return failure(409, '필기 원본이 바뀌었어요. 노트를 다시 불러와 주세요.');
+    }
     if (!row.attachment_key) return failure(404,'첨부 파일을 찾을 수 없어요.');
     const response = await requestSupabase(STORAGE + '/sign/' + BUCKET + '/' + row.attachment_key, {
       method: 'POST', value: {expiresIn: 600},
@@ -89,40 +99,17 @@ async function fileRoute(request, config, requestSupabase, owner, row, action) {
   return json(present(updated));
 }
 
-function validBoard(b) {
-  if (!b || !Array.isArray(b.cards) || !Array.isArray(b.edges) || !Array.isArray(b.strokes)) return false;
-  const coords=(point)=>Array.isArray(point) && point.length===2 && point.every(Number.isFinite);
-  const ids = new Set(b.cards.map(c=>c?.id));
-  return b.cards.length<=100 && ids.size===b.cards.length && b.edges.length<=250 && b.strokes.length<=300 &&
-    b.cards.every(c=>c && typeof c.id==='string' && c.id.length<=80 && [c.x,c.y,c.w,c.h].every(Number.isFinite) && c.w>0 && c.h>0 &&
-      typeof c.title==='string' && c.title.length<=130 && typeof c.text==='string' && c.text.length<=850 && ['mint','violet','blue','sand'].includes(c.color)) &&
-    b.edges.every(e=>e && ids.has(e.from) && ids.has(e.to) && e.from!==e.to) &&
-    b.strokes.every(s=>s && Array.isArray(s.points) && s.points.length<=600 && s.points.every(coords) && ['#21614f','#6a4fa1','#dd8047'].includes(s.color));
-}
-
-const TRANSCRIBE = '한국어로 이 손필기를 원문의 순서대로 전사해 주세요. 제목과 본문은 Markdown, 인라인 수식은 $...$, 독립 수식은 $$...$$ LaTeX로 쓰세요. 풀이 줄과 부호, 첨자를 보존하세요. 불명확한 곳에는 [판독 확인]을 적으세요. 추가 설명에는 [보충]을 붙이세요. Markdown을 코드 펜스로 감싸지 마세요.';
-
-async function transcribe(env, requestSupabase, row) {
+async function transcribe(request, env, requestSupabase, row) {
   if(!env.OPENAI_API_KEY) return failure(503,'사이트의 AI 연결이 필요해요. 지금은 ChatGPT에서 변환 후 붙여넣을 수 있어요.');
   if(!row.attachment_key && row.id!=='frobenius') return failure(400,'필기 이미지를 먼저 올려 주세요.');
-  if(row.attachment_key && !row.attachment_type.startsWith('image/')) return failure(415,'직접 변환은 이미지 원본을 지원해요. PDF는 원하는 페이지를 이미지로 저장해 주세요.');
+  if(row.attachment_key && !row.attachment_type?.startsWith('image/')) return failure(415,'직접 변환은 이미지 원본을 지원해요. PDF는 원하는 페이지를 이미지로 저장해 주세요.');
+  const region = await selectedRegion(request);
+  if (region instanceof Response) return region;
+  if (region) return requestTranscription(env, region);
   const file=row.attachment_key && await requestSupabase(STORAGE + '/' + BUCKET + '/' + row.attachment_key);
   if(row.attachment_key && !file.ok) return failure(404,'필기 이미지를 찾을 수 없어요.');
-  const bytes = file ? Buffer.from(await file.arrayBuffer()) : await readFile(new URL('../web/assets/frobenius.png', import.meta.url));
-  const image = 'data:' + (row.attachment_type || 'image/png') + ';base64,' + bytes.toString('base64');
-  let answer;
-  try {
-    answer = await fetch('https://api.openai.com/v1/responses',{
-      method:'POST',headers:{authorization:'Bearer '+env.OPENAI_API_KEY,'content-type':'application/json'},
-      body:JSON.stringify({model:env.OPENAI_VISION_MODEL||'gpt-4.1-mini',store:false,max_output_tokens:5000,
-        input:[{role:'user',content:[{type:'input_text',text:TRANSCRIBE},{type:'input_image',image_url:image,detail:'high'}]}]}),
-      signal:AbortSignal.timeout(70000)
-    });
-  } catch { return failure(502,'AI 연결에 실패했어요. 다시 시도해 주세요.'); }
-  if(!answer.ok) return failure(502,'AI에서 전사 결과를 받지 못했어요. 연결 설정과 사용량을 확인해 주세요.');
-  const data=await answer.json();
-  const text=(data.output||[]).flatMap(x=>x.content||[]).filter(x=>x.type==='output_text').map(x=>x.text).join('\n').trim();
-  return text ? json({body:text}) : failure(502,'전사 결과가 비어 있어요. 입력 이미지를 확인해 주세요.');
+  const bytes = file ? await file.arrayBuffer() : await readFile(new URL('../web/assets/frobenius.png', import.meta.url));
+  return requestTranscription(env, {image: imageDataUrl(bytes, row.attachment_type || 'image/png')});
 }
 
 export async function notesRoute(request, env, config, session, id, action) {
@@ -159,7 +146,7 @@ export async function notesRoute(request, env, config, session, id, action) {
   const [row] = await db(requestSupabase, TABLE, noteFilter);
   if (!row) return failure(404, '노트를 찾을 수 없어요.');
   if (action === 'file' || action === 'upload') return fileRoute(request, config, requestSupabase, owner, row, action);
-  if (action === 'transcribe' && method === 'POST') return transcribe(env, requestSupabase, row);
+  if (action === 'transcribe' && method === 'POST') return transcribe(request, env, requestSupabase, row);
   if (action) return failure(405, '지원하지 않는 요청이에요.');
   if (method === 'GET') return json(present(row));
   if (method !== 'PATCH') return failure(405, '지원하지 않는 요청이에요.');

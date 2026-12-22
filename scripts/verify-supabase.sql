@@ -20,11 +20,16 @@ grant select on storage.objects to anon;
 
 \i /tmp/astra-migration.sql
 \i /tmp/astra-migration.sql
+\i /tmp/astra-source-blocks.sql
+\i /tmp/astra-source-blocks.sql
 
 insert into auth.users values ('25a00000-0000-4000-8000-000000000001'), ('25a00000-0000-4000-8000-000000000002');
 set role authenticated;
 select set_config('request.jwt.claim.sub', '25a00000-0000-4000-8000-000000000001', false);
 insert into astra_notes(id, title, subject) values ('my-note', '미방 필기', '미분방정식');
+update astra_notes set board = jsonb_set(board, '{sourceBlocks}',
+  '[{"id":"step-1","type":"math","title":"두 번째 전개","body":"x^2","page":1,"rect":{"x":0.1,"y":0.2,"w":0.3,"h":0.2}}]'::jsonb)
+where id = 'my-note';
 insert into storage.objects values (
   'astra-originals', '25a00000-0000-4000-8000-000000000001/my-note/file',
   '{"size":7900000,"mimetype":"application/pdf"}'
@@ -38,6 +43,11 @@ begin
   select * into n from astra_attach_original('my-note', 0, '25a00000-0000-4000-8000-000000000001/my-note/file', '원본.pdf');
   if n.revision is distinct from 1 or n.attachment_type is distinct from 'application/pdf' then
     raise exception 'File reservation failed to attach';
+  end if;
+  if n.board #>> '{sourceBlocks,0,body}' is distinct from 'x^2'
+      or n.board #> '{sourceBlocks,0,page}' is distinct from 'null'::jsonb
+      or n.board #> '{sourceBlocks,0,rect}' is distinct from 'null'::jsonb then
+    raise exception 'Changing the original must detach the position and preserve the text';
   end if;
   if exists (select 1 from astra_attach_original('my-note', 0, '25a00000-0000-4000-8000-000000000001/my-note/file', '다른이름.pdf')) then
     raise exception 'Stale revision was accepted';

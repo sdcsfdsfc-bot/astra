@@ -1,7 +1,11 @@
-import {mkdir, readFile, writeFile} from 'node:fs/promises';
+import {copyFile, mkdir, readFile, writeFile} from 'node:fs/promises';
 const assets = {
   '/': ['web/index.html', 'text/html; charset=utf-8'],
   '/style.css': ['web/style.css', 'text/css; charset=utf-8'],
+  '/source-links.css': ['web/source-links.css', 'text/css; charset=utf-8'],
+  '/markup.js': ['web/markup.js', 'text/javascript; charset=utf-8'],
+  '/source-links.js': ['web/source-links.js', 'text/javascript; charset=utf-8'],
+  '/source-draft.js': ['web/source-draft.js', 'text/javascript; charset=utf-8'],
   '/app.js': ['web/app.js', 'text/javascript; charset=utf-8'],
   '/icon.svg': ['web/assets/icon.svg', 'image/svg+xml'],
   '/sample/frobenius.png': ['web/assets/frobenius.png', 'image/png'],
@@ -16,4 +20,6 @@ const sample = {
   board: JSON.parse(await readFile('web/assets/frobenius-board.json', 'utf8')),
 };
 await mkdir('dist/server', {recursive:true});
+await copyFile('worker/board.js', 'dist/server/board.js');
+await copyFile('worker/region.js', 'dist/server/region.js');
 await writeFile('dist/server/index.js', 'const ASSETS = '+JSON.stringify(packed)+';\nconst SAMPLE = '+JSON.stringify(sample)+';\n'+await readFile('worker/index.js','utf8'));

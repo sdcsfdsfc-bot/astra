@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#f4f6f5">
+  <title>공유 노트 · 필기실</title>
+  <link rel="icon" href="./icon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./public-reader.css">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
+  <script defer src="./markup.js"></script>
+  <script defer src="./public-reader.js"></script>
+</head>
+<body class="public-reader">
+  <header class="reader-masthead">
+    <div class="reader-width reader-topbar">
+      <div class="reader-brand"><img src="./icon.svg" width="34" height="34" alt=""><span>필기실</span></div>
+      <p>공유 노트</p>
+    </div>
+  </header>
+  <main class="reader-width reader-main">
+    <noscript><p>공유 노트를 읽으려면 브라우저에서 자바스크립트를 켜 주세요.</p></noscript>
+    <p id="reader-status" class="reader-status" role="status">노트를 불러오는 중이에요.</p>
+    <button id="reader-retry" type="button" class="btn" hidden>다시 불러오기</button>
+    <div id="reader-content" hidden>
+      <header class="reader-intro">
+        <p id="reader-subject" class="reader-subject"></p>
+        <h1 id="reader-title" tabindex="-1"></h1>
+        <time id="reader-date" hidden></time>
+      </header>
+      <nav id="reader-outline" class="reader-outline" aria-labelledby="reader-outline-title" hidden>
+        <h2 id="reader-outline-title">목차</h2>
+        <ul id="reader-outline-links"></ul>
+      </nav>
+      <div class="reader-layout">
+        <aside id="reader-original" class="reader-panel reader-original" aria-labelledby="reader-original-title" tabindex="-1" hidden>
+          <header class="reader-panel-heading">
+            <h2 id="reader-original-title">필기 원본</h2>
+            <a id="reader-original-link" class="btn compact" target="_blank" rel="noopener noreferrer">원본 열기</a>
+          </header>
+          <div id="reader-original-view" class="reader-original-view"></div>
+          <p id="reader-file-name" class="reader-file-name"></p>
+          <p id="reader-original-status" class="visually-hidden" role="status"></p>
+        </aside>
+        <div class="reader-study">
+          <section id="reader-sections" class="reader-panel" aria-labelledby="reader-sections-title" tabindex="-1" hidden>
+            <header class="reader-panel-heading"><h2 id="reader-sections-title">정리 구역</h2></header>
+            <div id="reader-section-list"></div>
+          </section>
+          <section id="reader-transcript" class="reader-panel" aria-labelledby="reader-transcript-title" tabindex="-1" hidden>
+            <header class="reader-panel-heading"><h2 id="reader-transcript-title">정리 노트</h2></header>
+            <article id="reader-transcript-body" class="reader-markup"></article>
+          </section>
+          <section id="reader-board" class="reader-panel" aria-labelledby="reader-board-title" tabindex="-1" hidden>
+            <header class="reader-panel-heading"><h2 id="reader-board-title">풀이 보드</h2></header>
+            <div class="reader-board-view" tabindex="0" aria-label="카드와 연결선, 펜 획이 있는 보드">
+              <div id="reader-board-art" class="reader-board-art" aria-hidden="true">
+                <svg id="reader-board-paths" viewBox="0 0 750 475" xmlns="http://www.w3.org/2000/svg"></svg>
+                <div id="reader-board-cards"></div>
+              </div>
+            </div>
+            <details id="reader-board-text" class="reader-board-text" hidden>
+              <summary>보드 내용을 글로 읽기</summary>
+              <ol id="reader-board-list"></ol>
+              <ul id="reader-board-links" aria-label="카드 연결"></ul>
+            </details>
+          </section>
+          <p id="reader-empty" class="reader-status" hidden>이 공개본에 담긴 내용이 없어요.</p>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
