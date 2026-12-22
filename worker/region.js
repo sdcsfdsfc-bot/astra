@@ -98,7 +98,7 @@ function bareMath(text) {
   return result;
 }
 
-export async function requestTranscription(env, {image, kind}) {
+export async function requestTranscription(env, {image, kind}, send = fetch) {
   const prompt = kind ? CROP_PROMPTS[kind] : TRANSCRIBE;
   const provider = transcriptionProvider(env);
   if (!provider) return fail(503, '손글씨 인식 연결 설정을 확인해 주세요.');
@@ -109,7 +109,7 @@ export async function requestTranscription(env, {image, kind}) {
   const payload = provider.chat ? {messages, max_tokens: 5000} : {input: messages, store: false, max_output_tokens: 5000};
   let answer;
   try {
-    answer = await fetch(provider.url, {
+    answer = await send(provider.url, {
       method: 'POST',
       headers: {authorization: 'Bearer ' + provider.key, 'content-type': 'application/json'},
       body: JSON.stringify({

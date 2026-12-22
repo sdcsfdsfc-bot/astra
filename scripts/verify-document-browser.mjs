@@ -23,6 +23,7 @@ const errors = [];
 let visionBytes = 0;
 let visionShape;
 let layoutRequests = 0;
+let rejectLayoutRequest = 0;
 
 function jpegShape(image) {
   for (let offset = 2; offset + 8 < image.length;) {
@@ -67,8 +68,8 @@ async function bytes(request) {
 }
 
 const server = createServer(async (request, response) => {
-  function send(body, type = 'application/json') {
-    response.writeHead(200, {'Content-Type': type, 'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff'});
+  function send(body, type = 'application/json', status = 200) {
+    response.writeHead(status, {'Content-Type': type, 'Content-Security-Policy': csp, 'X-Content-Type-Options': 'nosniff'});
     response.end(Buffer.isBuffer(body) ? body : JSON.stringify(body));
   }
   try {
@@ -93,6 +94,7 @@ const server = createServer(async (request, response) => {
       assert.ok(image.length < 2_000_000);
       if (kind === 'layout') {
         layoutRequests++;
+        if (layoutRequests === rejectLayoutRequest) return send({error: 'Model unavailable'}, 'application/json', 502);
         return send({blocks: [{kind: 'math', body: 'P_2(x)=x^2',
           rect: {x: .47, y: .36, w: .25, h: .12}}]});
       }
@@ -236,6 +238,22 @@ try {
   await dialog.getByRole('button', {name: '닫기', exact: true}).click();
   await page.getByRole('tab', {name: '읽기'}).click();
   await page.locator('#reading-document').getByText('PAGE로 고친 글자', {exact: true}).waitFor();
+
+  if (origin === fixture) {
+    note.board.sourceBlocks = [];
+    delete note.board.documentLayout;
+    rejectLayoutRequest = layoutRequests + 2;
+    await page.reload();
+    await page.getByRole('button', {name: '문서 전사', exact: true}).click();
+    await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
+    await dialog.locator('[data-doc=method]').selectOption('layout');
+    await dialog.locator('[data-doc=first]').fill('1');
+    await dialog.locator('[data-doc=last]').fill('2');
+    await dialog.getByRole('button', {name: '범위 변환'}).click();
+    await waitStatus('초안 2쪽 · 모델 전사 1쪽 · 원본 배치만 적용 2쪽');
+    assert.equal(layoutRequests, rejectLayoutRequest);
+    assert.ok(await dialog.locator('.doc-layout-figure canvas').count());
+  }
   assert.deepEqual(errors, []);
   console.log('Document editor verified at ' + origin + ' for PDF compression, layout math and figures, Excalidraw, reloading, browser OCR and Markdown export.');
 } finally {
