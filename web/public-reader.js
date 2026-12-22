@@ -82,11 +82,15 @@ function showOriginal(attachment) {
   const viewport = node('div', '', 'reader-image-wrap');
   const image = node('img');
   const mask = node('div', '', 'reader-mask');
+  const back = node('a', '정리 구역으로 돌아가기', 'btn compact reader-back');
+  link.before(back);
   mask.hidden = true;
+  back.hidden = true;
   mask.setAttribute('aria-hidden', 'true');
   image.alt = name;
   image.decoding = 'async';
   image.addEventListener('error', () => {
+    back.hidden = true;
     media.replaceChildren(node('p', '원본 이미지를 불러오지 못했어요.', 'reader-original-unavailable'));
     for (const jump of get('reader-section-list').querySelectorAll('[data-source-jump]')) jump.disabled = true;
   });
@@ -97,7 +101,7 @@ function showOriginal(attachment) {
   media.setAttribute('aria-label', '필기 원본 이미지');
   return {
     type,
-    jump(rect) {
+    jump(rect, article) {
       if (!image.isConnected) return;
       const {x, y, w, h} = rect;
       mask.style.left = x * 100 + '%';
@@ -105,6 +109,8 @@ function showOriginal(attachment) {
       mask.style.width = w * 100 + '%';
       mask.style.height = h * 100 + '%';
       mask.hidden = false;
+      back.href = '#' + article.id;
+      back.hidden = false;
       const reveal = () => {
         media.focus({preventScroll: true});
         mask.scrollIntoView({block: 'center', inline: 'nearest'});
@@ -148,7 +154,7 @@ function showSections(blocks, original, used) {
       jump.type = 'button';
       jump.dataset.sourceJump = '';
       jump.setAttribute('aria-label', title + '의 원본 위치 보기');
-      jump.addEventListener('click', () => original.jump(rect));
+      jump.addEventListener('click', () => original.jump(rect, article));
       header.append(jump);
     }
 

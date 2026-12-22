@@ -11,6 +11,9 @@ const account = {id: '10000000-0000-4000-8000-000000000001', email: 'owner@examp
 const share = '20000000-0000-4000-8000-000000000001';
 const noteTitle = '미분방정식 7강';
 const mathTitle = '라플라스 핵심식';
+const initialMath = '\\frac{F(s)}{s}';
+const generatedMath = '\\int_0^\\infty e^{-st}f(t)\\,dt';
+const approvedMath = '\\int_0^\\infty e^{-st}f(t)\\,dt = F(s)';
 const textTitle = '복습 순서 요약';
 const privateTitle = '공개 뒤 비공개 메모';
 const searchTerm = '적분천이규칙';
@@ -29,9 +32,14 @@ const draft = {
   revision: 1,
   attachment: {...source},
 };
+const decoy = {
+  id: 'practice', title: '연습장', subject: '미분방정식', body: '', revision: 1,
+  board: {cards: [], edges: [], strokes: []}, attachment: null,
+};
+let preferDecoy = false;
 let publication = null;
 let snapshot = null;
-const evidence = {requests: [], persisted: [], published: []};
+const evidence = {requests: [], persisted: [], published: [], regions: []};
 const serverErrors = [];
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -88,10 +96,27 @@ async function api(request, response, url) {
 
   if (!owner) return send(response, 401, {code: 'AUTH_REQUIRED'});
   if (route === 'notes' && method === 'GET') {
-    return send(response, 200, {account, aiAvailable: false, notes: [draft]});
+    return send(response, 200, {account, aiAvailable: true, notes: preferDecoy ? [decoy, draft] : [draft, decoy]});
   }
   if (route === 'notes/lecture/file' && method === 'GET') {
     return send(response, 200, originalBytes, {'content-type': 'image/png'});
+  }
+  if (route === 'notes/lecture/transcribe' && method === 'POST') {
+    assert.equal(request.headers['x-astra-account'], account.id);
+    assert.equal(request.headers['x-astra-region-kind'], 'math');
+    const type = request.headers['content-type'];
+    assert.match(type, /^image\/(png|jpeg)$/);
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of request) {
+      size += chunk.length;
+      assert.ok(size <= 2_000_000, 'crop upload must stay within the request byte limit');
+      chunks.push(chunk);
+    }
+    const bytes = Buffer.concat(chunks, size);
+    assert.ok(bytes.length > 0 && !bytes.equals(originalBytes), 'the request contains a non-empty crop');
+    evidence.regions.push({type, bytes});
+    return send(response, 200, {body: generatedMath});
   }
   if (route === 'notes/lecture' && method === 'PATCH') {
     assert.equal(request.headers['x-astra-account'], account.id);
@@ -209,20 +234,75 @@ async function signIn(page, origin) {
   await page.getByText(account.email, {exact: true}).waitFor({state: 'visible'});
 }
 
+async function checkCropImage(page, rect) {
+  assert.equal(evidence.regions.length, 1, 'exactly one selected region reaches the mocked service');
+  const {bytes, type} = evidence.regions[0];
+  const dimensions = await page.evaluate(async ({base64, type}) => {
+    const bytes = Uint8Array.from(atob(base64), value => value.charCodeAt(0));
+    const bitmap = await createImageBitmap(new Blob([bytes], {type}));
+    const dimensions = {width: bitmap.width, height: bitmap.height};
+    bitmap.close();
+    return dimensions;
+  }, {base64: bytes.toString('base64'), type});
+  const width = originalBytes.readUInt32BE(16);
+  const height = originalBytes.readUInt32BE(20);
+  assert.ok(dimensions.width > 0 && dimensions.width < width, 'encoded width belongs to the crop');
+  assert.ok(dimensions.height > 0 && dimensions.height < height, 'encoded height belongs to the crop');
+  assert.ok(Math.max(dimensions.width, dimensions.height) <= 1900, 'crop stays within the pixel limit');
+  const expectedWidth = Math.ceil((rect.x + rect.w) * width) - Math.floor(rect.x * width);
+  const expectedHeight = Math.ceil((rect.y + rect.h) * height) - Math.floor(rect.y * height);
+  assert.ok(Math.abs(dimensions.width - expectedWidth) <= 1, 'encoded width matches the selected rectangle');
+  assert.ok(Math.abs(dimensions.height - expectedHeight) <= 1, 'encoded height matches the selected rectangle');
+}
+
+async function reviewCropDraft(page, source) {
+  await saveOwner(page);
+  const original = structuredClone(draft.board.sourceBlocks[0]);
+  const savedRevision = draft.revision;
+  assert.equal(original.body, initialMath);
+  const preview = action(source, '선택 구역 AI 초안');
+  await preview.click();
+  const dialog = page.getByRole('dialog', {name: '선택 구역 AI 초안'});
+  const draftField = dialog.getByLabel('전사 초안', {exact: true});
+  assert.equal(await draftField.inputValue(), initialMath);
+  await action(dialog, '구역 전사').click();
+  await page.waitForFunction(text => document.getElementById('ai-result')?.value === text, generatedMath);
+  await checkCropImage(page, original.rect);
+  await draftField.fill(approvedMath);
+  assert.equal(await draftField.inputValue(), approvedMath);
+  assert.equal(draft.revision, savedRevision);
+  assert.deepEqual(draft.board.sourceBlocks[0], original, 'reviewing a draft preserves the stored math');
+
+  await action(dialog, '닫기').click();
+  await dialog.waitFor({state: 'hidden'});
+  assert.equal(await source.getByLabel('LaTeX 수식').inputValue(), initialMath);
+  await preview.click();
+  assert.equal(await draftField.inputValue(), initialMath, 'a dismissed draft does not replace the block');
+  await draftField.fill(approvedMath);
+  await action(dialog, '이 블록에 적용').click();
+  await dialog.waitFor({state: 'hidden'});
+  assert.equal(await source.getByLabel('LaTeX 수식').inputValue(), approvedMath);
+  await saveOwner(page);
+  assert.equal(draft.board.sourceBlocks[0].body, approvedMath);
+  assert.deepEqual(draft.board.sourceBlocks[0].rect, original.rect);
+}
+
 async function editAndAnchor(page) {
   const source = await sourceSection(page);
   await action(source, '수식 추가').click();
   await source.getByLabel('구역 제목').fill(mathTitle);
   await action(source, '분수').click();
   assert.equal(await source.getByLabel('LaTeX 수식').inputValue(), '\\frac{a}{b}');
-  await source.getByLabel('LaTeX 수식').fill('\\frac{F(s)}{s}');
-  assert.equal(await source.locator('.sl-math-preview').innerText(), '\\frac{F(s)}{s}');
+  await source.getByLabel('LaTeX 수식').fill(initialMath);
+  assert.equal(await source.locator('.sl-math-preview').innerText(), initialMath);
+  assert.equal(await action(source, '선택 구역 AI 초안').isEnabled(), false);
 
   await action(source, '사진에서 범위 지정').click();
   const picker = action(source, '사진에서 모서리 선택');
   await clickAt(picker, 0.67, 0.72);
   await clickAt(picker, 0.15, 0.20);
   await source.locator('.sl-region').waitFor({state: 'visible'});
+  await reviewCropDraft(page, source);
 
   await action(source, '텍스트 추가').click();
   await source.getByLabel('구역 제목').fill(textTitle);
@@ -234,7 +314,7 @@ async function editAndAnchor(page) {
   const blocks = draft.board.sourceBlocks;
   assert.deepEqual(blocks.map(block => block.title), [textTitle, mathTitle]);
   assert.equal(blocks[0].body, searchTerm + '을 다시 확인한다.');
-  assert.equal(blocks[1].body, '\\frac{F(s)}{s}');
+  assert.equal(blocks[1].body, approvedMath);
   assert.equal(blocks[1].page, 1);
   closeTo(blocks[1].rect.x, 0.15, 'anchor x');
   closeTo(blocks[1].rect.y, 0.20, 'anchor y');
@@ -256,6 +336,26 @@ async function reloadAndSearch(page) {
   await region.waitFor({state: 'visible'});
   assert.equal(await region.getByLabel('구역 제목').inputValue(), textTitle);
   assert.equal(await region.getByLabel('내용', {exact: true}).inputValue(), searchTerm + '을 다시 확인한다.');
+}
+
+async function reloadPrivateLink(page) {
+  const source = page.locator('#view-source');
+  const blockId = draft.board.sourceBlocks[1].id;
+  await source.getByRole('list', {name: '정리 순서'}).getByRole('button', {name: new RegExp(mathTitle)}).click();
+  const isMathLink = url => url.searchParams.get('note') === draft.id && url.searchParams.get('block') === blockId;
+  await page.waitForURL(isMathLink);
+  const link = page.url();
+  preferDecoy = true;
+  try {
+    await page.reload();
+    await page.getByRole('heading', {name: noteTitle, exact: true, level: 1}).waitFor({state: 'visible'});
+    assert.equal(await source.getByLabel('구역 제목').inputValue(), mathTitle);
+    assert.equal(await source.getByLabel('LaTeX 수식').inputValue(), approvedMath);
+    assert.equal(page.url(), link, 'the saved note and non-default block survive reload');
+  } finally {
+    preferDecoy = false;
+  }
+  await source.getByRole('list', {name: '정리 순서'}).getByRole('button', {name: new RegExp(textTitle)}).click();
 }
 
 async function openPublication(page) {
@@ -288,12 +388,20 @@ async function readPublication(viewer, url) {
   await viewer.getByRole('heading', {name: noteTitle, exact: true, level: 1}).waitFor({state: 'visible'});
   assert.deepEqual(await viewer.locator('#reader-section-list').getByRole('heading', {level: 3}).allTextContents(), [textTitle, mathTitle]);
   const outline = viewer.locator('#reader-outline');
-  await outline.getByRole('link', {name: mathTitle, exact: true}).click();
+  const mathLink = outline.getByRole('link', {name: mathTitle, exact: true});
+  const mathHash = await mathLink.getAttribute('href');
+  await mathLink.click();
   await viewer.waitForURL(url => url.hash.startsWith('#source-'));
+  await outline.getByRole('link', {name: '정리 구역', exact: true}).click();
+  await viewer.waitForURL(url => url.hash === '#reader-sections');
   await action(viewer, mathTitle + '의 원본 위치 보기').click();
   const mask = viewer.locator('.reader-mask');
   await mask.waitFor({state: 'visible'});
   closeTo(await mask.evaluate(element => parseFloat(element.style.width) / 100), draft.board.sourceBlocks[1].rect.w, 'public anchor width');
+  const back = viewer.getByRole('link', {name: '정리 구역으로 돌아가기', exact: true});
+  assert.equal(await back.getAttribute('href'), mathHash);
+  await back.click();
+  await viewer.waitForURL(url => url.hash === mathHash);
   assert.equal(await viewer.getByRole('button', {name: '저장', exact: true}).count(), 0);
   assert.equal(await viewer.locator('[contenteditable]:not([contenteditable="false"]), textarea, #email-login').count(), 0);
 }
@@ -310,6 +418,7 @@ try {
   await editAndAnchor(ownerPage);
   await assertNoHorizontalOverflow(ownerPage, 'desktop source editor');
   await reloadAndSearch(ownerPage);
+  await reloadPrivateLink(ownerPage);
   const sharedUrl = await publish(ownerPage, origin);
 
   const {context: visitor, page: viewer} = await browserContext(browser, {
@@ -350,7 +459,7 @@ try {
   assert.equal(await mobileSource.getByLabel('구역 제목').inputValue(), privateTitle);
 
   const dialog = await openPublication(ownerPage);
-  await dialog.getByText('작업본에 새 편집 내용이 있어요. 공개본을 갱신하면 반영돼요.', {exact: true}).waitFor({state: 'visible'});
+  await dialog.getByText(/^작업본에 새 편집 내용이 있어요\. 공개본을 갱신하면 반영돼요\./).waitFor({state: 'visible'});
   ownerPage.once('dialog', modal => modal.accept());
   await action(dialog, '공개 중지').click();
   await dialog.getByText('현재 비공개예요.', {exact: true}).waitFor({state: 'visible'});
@@ -360,7 +469,7 @@ try {
   assert.deepEqual(browserErrors, [], 'browser JavaScript errors');
   assert.deepEqual(serverErrors.map(error => error.message), [], 'fixture server errors');
   assert.ok(evidence.persisted.length >= 2, 'draft round trips reached the fixture server');
-  console.log('Astra browser smoke passed for desktop editing, 390px touch, iPad layout, snapshots and read-only sharing.');
+  console.log('Astra browser smoke passed for cropped AI drafts, private deep links, 390px touch, iPad layout and read-only snapshots.');
 } catch (error) {
   if (browserErrors.length) console.error('Browser errors:', browserErrors);
   if (serverErrors.length) console.error('Mock API errors:', serverErrors.map(error => error.message));

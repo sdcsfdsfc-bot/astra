@@ -29,6 +29,66 @@ create table if not exists public.astra_publications (
 alter table public.astra_publications enable row level security;
 revoke all on public.astra_publications from public, anon, authenticated;
 
+create or replace function public.astra_publication_board(draft_board jsonb)
+returns jsonb
+language sql immutable
+set search_path = ''
+as $$
+  select jsonb_build_object(
+    'cards', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', card->'id', 'title', card->'title', 'text', card->'text', 'color', card->'color',
+        'x', card->'x', 'y', card->'y', 'w', card->'w', 'h', card->'h'
+      ) order by position)
+      from jsonb_array_elements(case when jsonb_typeof(draft_board->'cards') = 'array'
+        then draft_board->'cards' else '[]'::jsonb end) with ordinality as cards(card, position)
+      where jsonb_typeof(card->'id') = 'string'
+        and jsonb_typeof(card->'title') = 'string'
+        and jsonb_typeof(card->'text') = 'string'
+        and jsonb_typeof(card->'color') = 'string'
+        and jsonb_typeof(card->'x') = 'number' and jsonb_typeof(card->'y') = 'number'
+        and jsonb_typeof(card->'w') = 'number' and jsonb_typeof(card->'h') = 'number'
+    ), '[]'::jsonb),
+    'edges', coalesce((
+      select jsonb_agg(jsonb_build_object('from', edge->'from', 'to', edge->'to') order by position)
+      from jsonb_array_elements(case when jsonb_typeof(draft_board->'edges') = 'array'
+        then draft_board->'edges' else '[]'::jsonb end) with ordinality as edges(edge, position)
+      where jsonb_typeof(edge->'from') = 'string' and jsonb_typeof(edge->'to') = 'string'
+    ), '[]'::jsonb),
+    'strokes', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'color', stroke->'color',
+        'points', coalesce((
+          select jsonb_agg(point order by point_position)
+          from jsonb_array_elements(case when jsonb_typeof(stroke->'points') = 'array'
+            then stroke->'points' else '[]'::jsonb end) with ordinality as points(point, point_position)
+          where case when jsonb_typeof(point) = 'array' then jsonb_array_length(point) = 2 else false end
+            and jsonb_typeof(point->0) = 'number' and jsonb_typeof(point->1) = 'number'
+        ), '[]'::jsonb)
+      ) order by position)
+      from jsonb_array_elements(case when jsonb_typeof(draft_board->'strokes') = 'array'
+        then draft_board->'strokes' else '[]'::jsonb end) with ordinality as strokes(stroke, position)
+      where jsonb_typeof(stroke->'color') = 'string'
+    ), '[]'::jsonb),
+    'sourceBlocks', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', block->'id', 'type', block->'type', 'title', block->'title', 'body', block->'body',
+        'page', case when jsonb_typeof(block->'page') = 'number' then block->'page' end,
+        'rect', case when
+          jsonb_typeof(block->'rect'->'x') = 'number' and jsonb_typeof(block->'rect'->'y') = 'number'
+          and jsonb_typeof(block->'rect'->'w') = 'number' and jsonb_typeof(block->'rect'->'h') = 'number'
+        then jsonb_build_object('x', block->'rect'->'x', 'y', block->'rect'->'y',
+          'w', block->'rect'->'w', 'h', block->'rect'->'h') end
+      ) order by position)
+      from jsonb_array_elements(case when jsonb_typeof(draft_board->'sourceBlocks') = 'array'
+        then draft_board->'sourceBlocks' else '[]'::jsonb end) with ordinality as source_blocks(block, position)
+      where jsonb_typeof(block->'id') = 'string' and jsonb_typeof(block->'type') = 'string'
+        and jsonb_typeof(block->'title') = 'string' and jsonb_typeof(block->'body') = 'string'
+    ), '[]'::jsonb)
+  );
+$$;
+revoke all on function public.astra_publication_board(jsonb) from public, anon, authenticated;
+
 create or replace function public.astra_publication_status(note_key text)
 returns table (share_id uuid, revision integer, published_at timestamptz, has_original boolean)
 language sql stable
@@ -74,7 +134,7 @@ begin
   with saved as (
     insert into public.astra_publications as p
       (owner_id, note_id, title, subject, body, board, revision, published_at, original_name, original_type, original_base64)
-    values (draft.owner_id, draft.id, draft.title, draft.subject, draft.body, draft.board,
+    values (draft.owner_id, draft.id, draft.title, draft.subject, draft.body, public.astra_publication_board(draft.board),
       draft.revision, clock_timestamp(), source_name, source_type, source_base64)
     on conflict (owner_id, note_id) do update set
       title = excluded.title, subject = excluded.subject, body = excluded.body, board = excluded.board,
@@ -112,7 +172,7 @@ language sql stable strict
 security definer
 set search_path = ''
 as $$
-  select p.share_id, p.title, p.subject, p.body, p.board, p.revision,
+  select p.share_id, p.title, p.subject, p.body, public.astra_publication_board(p.board), p.revision,
     p.published_at, p.original_name, p.original_type
   from public.astra_publications as p where p.share_id = share_key;
 $$;

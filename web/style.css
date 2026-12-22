@@ -24,6 +24,8 @@ svg{display:block;width:1.125em;height:1.125em;flex:none}
 .subject .count{margin-left:auto;font-size:.79rem;color:#5e7468}.subject.active,.note-item.active{font-weight:700}
 .notes-list{flex:1}.search{margin:0 0 7px;display:flex;align-items:center;gap:6px;border:1px solid #d6e2da;background:#f8faf8;border-radius:8px;padding:7px 9px;color:#5b6d61}.search input{border:0;background:transparent;width:100%;min-width:0;color:var(--ink);outline:none;font-size:.88rem}
 .note-item{font-size:.92rem;margin-top:3px;padding-left:10px}
+.note-list-head{display:flex;align-items:baseline;justify-content:space-between;gap:6px;padding-right:4px}
+#note-sort{max-width:100%;border:1px solid var(--line);border-radius:6px;padding:3px;color:#344b3e;background:transparent;font-size:.75rem}
 .note-list-label{display:grid;gap:2px}.note-list-label>span,.note-match{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.note-match{color:var(--muted);font-size:.74rem;font-weight:500}
 .sidebar-foot{border-top:1px solid #d8e4db;display:grid;justify-items:start;gap:8px;padding:12px 8px 3px;font-size:.84rem;color:var(--muted)}
 .account-info{display:flex;align-items:center;gap:7px;max-width:100%;min-width:0}.account-info [data-icon]{flex:none}.account-info #account-email{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

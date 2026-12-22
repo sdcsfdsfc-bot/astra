@@ -126,7 +126,7 @@
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }
 
-  function init({container, getNote, onChange, canDraft, onDraft}) {
+  function init({container, getNote, onChange, onSelect, canDraft, onDraft}) {
     if (!container || typeof getNote !== 'function') throw new TypeError('Source links need a container and a note getter.');
 
     let currentId;
@@ -162,6 +162,7 @@
       if (note.board.sourceBlocks !== blocks) note.board.sourceBlocks = blocks;
       blocks.push(block);
       activeId = block.id;
+      onSelect?.(note, block);
       change(note, '구역을 추가했어요.');
       render();
       titleField?.focus();
@@ -185,6 +186,7 @@
       if (index < 0) return;
       removed = {index, block: blocks.splice(index, 1)[0]};
       activeId = blocks[Math.min(index, blocks.length - 1)]?.id || null;
+      onSelect?.(note, blocks.find(entry => entry.id === activeId));
       change(note, '구역을 삭제했어요. 아래에서 되돌릴 수 있어요.');
       render();
       container.querySelector('.sl-restore')?.focus();
@@ -196,6 +198,7 @@
       note.board.sourceBlocks.splice(Math.min(index, note.board.sourceBlocks.length), 0, block);
       removed = null;
       activeId = block.id;
+      onSelect?.(note, block);
       change(note, '삭제한 구역을 복원했어요.');
       render();
       titleField?.focus();
@@ -461,6 +464,7 @@
         const entry = element('li', 'sl-list-entry');
         const choose = button('', () => {
           activeId = block.id;
+          onSelect?.(note, block);
           render();
           container.querySelector('.sl-list-button[aria-pressed="true"]')?.focus();
         }, 'sl-list-button');
@@ -559,9 +563,11 @@
     function focusBlock(id) {
       const note = getNote();
       const blocks = note?.board?.sourceBlocks;
-      if (!Array.isArray(blocks) || !blocks.some(block => block.id === id)) return false;
+      const block = Array.isArray(blocks) && blocks.find(entry => entry.id === id);
+      if (!block) return false;
       useNote(note);
       activeId = id;
+      onSelect?.(note, block);
       render();
       titleField?.focus();
       return true;

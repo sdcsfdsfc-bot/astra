@@ -32,8 +32,11 @@ const noteDialog=$('note-dialog'), cardDialog=$('card-dialog'), aiDialog=$('ai-d
 const noteForm=$('note-form'), cardForm=$('card-form');
 const publicationDialog=$('publication-dialog');
 const tabs=['board','source','text','read'];
+const noteTitleOrder=new Intl.Collator('ko',{numeric:true,sensitivity:'base'});
+const noteTemplates={lecture:'## 핵심 개념\n\n## 정리\n\n## 예제\n',solution:'## 문제\n\n## 풀이\n\n## 다시 볼 점\n'};
 const sourceLinks=window.AstraSourceLinks.init({
   container:$('source-links'),getNote:()=>state.current,onChange:()=>dirty(),
+  onSelect:(note,block)=>rememberNoteLocation(note.id,block?.id),
   canDraft:()=>state.ai,onDraft:(note,block)=>openAI({note,block}),
 });
 $('open-publication').hidden=!useSupabase;
@@ -127,7 +130,7 @@ $('signin-reset').addEventListener('click',()=>{
 const clone=(value)=>JSON.parse(JSON.stringify(value));
 const cardById=(id)=>state.current?.board.cards.find(c=>c.id===id);
 const normalized=value=>String(value??'').normalize('NFKC').toLocaleLowerCase();
-const blockList=note=>note.board.sourceBlocks??[];
+const blockList=note=>Array.isArray(note.board.sourceBlocks)?note.board.sourceBlocks:[];
 
 function searchNote(note, terms){
   if(!terms.length)return {note};
@@ -153,6 +156,8 @@ function renderSidebar(){
   }));
   const terms=normalized(state.search).trim().split(/\s+/).filter(Boolean);
   const filtered=state.notes.filter(n=>!state.subject||n.subject===state.subject).map(n=>searchNote(n,terms)).filter(Boolean);
+  if($('note-sort').value==='title')filtered.sort((a,b)=>noteTitleOrder.compare(a.note.title,b.note.title));
+  else filtered.sort((a,b)=>String(b.note.updatedAt??'').localeCompare(String(a.note.updatedAt??'')));
   $('notes').replaceChildren(...filtered.map(({note:n,block})=>{
     const button=item('button','note-item'+(state.current?.id===n.id?' active':''));
     button.type='button';button.dataset.id=n.id;button.title=n.title;
@@ -199,13 +204,23 @@ function renderNote(){
   $('transcript').value=state.current.body;setMode('select');setTab(state.tab);renderBoard();
   status(state.dirty?'저장 대기 중':'저장됨');
 }
-function selectNote(id){
+function rememberNoteLocation(id,blockId){
+  const url=new URL(location.href);
+  if(url.searchParams.get('note')===id&&url.searchParams.get('block')===(blockId||null))return;
+  url.searchParams.set('note',id);
+  if(blockId)url.searchParams.set('block',blockId);
+  else url.searchParams.delete('block');
+  if(url.href!==location.href)history.replaceState(null,'',url);
+}
+function selectNote(id,blockId){
   if(state.busy)return;
   const next=state.notes.find(n=>n.id===id);
   if(!next)return;
   state.current=next;state.dirty=false;state.change=0;
   state.tab=blockList(next).length?'source':'board';state.undo=[];state.linkFrom=null;
   renderNote();setSidebar(false);
+  rememberNoteLocation(id);
+  if(blockId&&state.tab==='source')sourceLinks.focusBlock(blockId);
 }
 function updatedNote(row,applyContent){
   const current=state.current, i=state.notes.findIndex(n=>n.id===row.id);
@@ -241,6 +256,7 @@ async function save(){
   })();
   const result=await state.saving;
   state.saving=null;saveBtn.disabled=!state.dirty||state.busy;
+  if(result&&!state.dirty&&document.activeElement?.closest('.notes-list')==null)renderSidebar();
   if(!result)clearTimeout(saveTimer);
   return result;
 }
@@ -470,6 +486,7 @@ function insertTranscript(template){
 function openNoteDialog(mode){
   noteDialogMode=mode;noteForm.reset();
   $('note-dialog-title').textContent=mode==='new'?'새 노트':'제목과 과목 편집';
+  $('note-template-label').hidden=mode!=='new';
   noteForm.elements.subject.value=mode==='new'?state.subject||state.current?.subject||'':state.current.subject;
   noteForm.elements.title.value=mode==='new'?'':state.current.title;
   noteDialog.showModal();
@@ -642,6 +659,7 @@ async function copyPrompt(){
 }
 
 $('search').addEventListener('input',ev=>{state.search=ev.target.value;renderSidebar();});
+$('note-sort').addEventListener('change',()=>renderSidebar());
 $('transcript').addEventListener('input',ev=>{if(!state.current)return;state.current.body=ev.target.value;dirty();});
 $('file-input').addEventListener('change',ev=>void upload(ev.target.files[0]));
 saveBtn.addEventListener('click',()=>void save());
@@ -671,7 +689,15 @@ noteForm.addEventListener('submit',async ev=>{
   }
   if(!await save())return;
   state.busy=true;
-  try{const note=await api('/api/notes',jsonRequest('POST',input));state.notes.unshift(note);state.subject='';state.search='';$('search').value='';noteDialog.close();state.busy=false;selectNote(note.id);}
+  try{
+    const note=await api('/api/notes',jsonRequest('POST',input));
+    const key=fields.get('template');
+    const template=Object.hasOwn(noteTemplates,key)?noteTemplates[key]:null;
+    if(template)note.body=template;
+    state.notes.unshift(note);state.subject='';state.search='';$('search').value='';
+    noteDialog.close();state.busy=false;selectNote(note.id);
+    if(template){setTab('text');$('transcript').focus();dirty();}
+  }
   catch(error){notify(error.message);}finally{state.busy=false;}
 });
 cardForm.addEventListener('submit',ev=>{
@@ -762,8 +788,10 @@ async function loadNotes(){
     $('account-email').textContent=email||'로그인됨';
     $('account-email').title=email||'';
     $('account').hidden=false;
-    const next=state.notes[0];
-    if(next)selectNote(next.id);
+    const locationParams=new URLSearchParams(location.search);
+    const requested=state.notes.find(note=>note.id===locationParams.get('note'));
+    const next=requested||state.notes[0];
+    if(next)selectNote(next.id,requested&&locationParams.get('block'));
     else{$('loading').textContent='표시할 노트가 없어요.';}
   }catch(error){
     if(error.loginRequired)$('loading').hidden=true;

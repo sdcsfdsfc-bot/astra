@@ -69,6 +69,8 @@
 .reader-study { display: grid; gap: 18px; min-width: 0; }
 
 .reader-original { position: sticky; top: 14px; }
+.reader-original .reader-panel-heading { flex-wrap: wrap; }
+.reader-back { margin-inline-start: auto; }
 .reader-original-view { max-height: min(71vh, 810px); padding: 12px; overflow: auto; background: #e5ebe5; }
 .reader-image-wrap { position: relative; margin-inline: auto; width: fit-content; max-width: 100%; }
 .reader-image-wrap img { display: block; width: auto; max-width: 100%; height: auto; }

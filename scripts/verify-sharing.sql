@@ -6,10 +6,34 @@ begin;
 insert into auth.users values ('51a00000-0000-4000-8000-000000000001'), ('51a00000-0000-4000-8000-000000000002');
 set local role authenticated;
 select set_config('request.jwt.claim.sub', '51a00000-0000-4000-8000-000000000001', true);
-insert into astra_notes (id, title, subject, body, board) values (
-  'lecture-note', '함수열', '해석학', '공개한 풀이',
-  '{"cards":[{"id":"one","anchor":{"x":0.2,"y":0.5}}],"edges":[],"strokes":[]}'
-);
+insert into astra_notes (id, title, subject, body, board) values
+  ('lecture-note', '함수열', '해석학', '공개한 풀이', '{
+    "privateContext":{"internal":"reserved"},
+    "cards":[
+      {"id":"two","title":"두 번째","text":"요약","color":"sand","x":90.5,"y":14,"w":130,"h":160,"privateContext":"reserved"},
+      {"id":"one","title":"첫 번째","text":"풀이","color":"mint","x":20,"y":200,"w":171,"h":80,"anchor":{"internal":"reserved"}}
+    ],
+    "edges":[{"from":"two","to":"one","privateContext":"reserved"}],
+    "strokes":[{"color":"#21614f","points":[[0,1],[2.5,3]],"privateContext":"reserved"}],
+    "sourceBlocks":[
+      {"id":"z","type":"math","title":"수식","body":"x=1","page":1,"rect":{"x":0.2,"y":0.5,"w":0.4,"h":0.25,"internal":"reserved"},"privateContext":"reserved"},
+      {"id":"a","type":"text","title":"설명","body":"공개할 설명","page":null,"rect":null}
+    ]
+  }'),
+  ('legacy-note', '이전 노트', '해석학', '', '{"cards":{"privateContext":"reserved"},"edges":null,"strokes":false}');
+
+select set_config('astra_test.expected_board', '{
+  "cards":[
+    {"id":"two","title":"두 번째","text":"요약","color":"sand","x":90.5,"y":14,"w":130,"h":160},
+    {"id":"one","title":"첫 번째","text":"풀이","color":"mint","x":20,"y":200,"w":171,"h":80}
+  ],
+  "edges":[{"from":"two","to":"one"}],
+  "strokes":[{"color":"#21614f","points":[[0,1],[2.5,3]]}],
+  "sourceBlocks":[
+    {"id":"z","type":"math","title":"수식","body":"x=1","page":1,"rect":{"x":0.2,"y":0.5,"w":0.4,"h":0.25}},
+    {"id":"a","type":"text","title":"설명","body":"공개할 설명","page":null,"rect":null}
+  ]
+}', true);
 
 do $$
 begin
@@ -24,8 +48,23 @@ end;
 $$;
 
 select set_config('astra_test.share_id', (select share_id::text from astra_publish_note('lecture-note', 0)), true);
+select set_config('astra_test.legacy_share_id', (select share_id::text from astra_publish_note('legacy-note', 0)), true);
 update astra_notes set body = '아직 비공개인 풀이', revision = 1 where id = 'lecture-note';
 
+reset role;
+do $$
+begin
+  if (select p.board from astra_publications as p where p.share_id = current_setting('astra_test.share_id')::uuid)
+      is distinct from current_setting('astra_test.expected_board')::jsonb then
+    raise exception 'The stored snapshot copied private board data or lost renderer geometry/order';
+  end if;
+end;
+$$;
+-- Model a publication persisted before projection was added.
+update astra_publications set board = board || '{"legacyPrivateContext":"reserved"}'::jsonb
+  where share_id = current_setting('astra_test.share_id')::uuid;
+
+set local role authenticated;
 select set_config('request.jwt.claim.sub', '51a00000-0000-4000-8000-000000000002', true);
 do $$
 begin
@@ -44,6 +83,7 @@ declare snapshot jsonb;
 begin
   if has_table_privilege('anon', 'astra_publications', 'SELECT')
       or has_table_privilege('anon', 'astra_notes', 'SELECT')
+      or has_function_privilege('anon', 'astra_publication_board(jsonb)', 'EXECUTE')
       or has_function_privilege('anon', 'astra_publication_status(text)', 'EXECUTE')
       or has_function_privilege('anon', 'astra_publish_note(text,integer,text,text,text,text)', 'EXECUTE')
       or has_function_privilege('anon', 'astra_unpublish_note(text)', 'EXECUTE') then
@@ -52,9 +92,13 @@ begin
   select to_jsonb(p) into snapshot
   from astra_read_publication(current_setting('astra_test.share_id')::uuid) as p;
   if snapshot->>'body' is distinct from '공개한 풀이'
-      or snapshot #>> '{board,cards,0,anchor,x}' is distinct from '0.2'
+      or snapshot->'board' is distinct from current_setting('astra_test.expected_board')::jsonb
       or snapshot ?| array['owner_id', 'note_id', 'attachment_key', 'original_base64'] then
-    raise exception 'Snapshot contains draft data or unintended fields, or lost its anchor';
+    raise exception 'Snapshot contains draft data or unexpected board fields, or lost renderer geometry/order';
+  end if;
+  if (select board from astra_read_publication(current_setting('astra_test.legacy_share_id')::uuid))
+      is distinct from '{"cards":[],"edges":[],"strokes":[],"sourceBlocks":[]}'::jsonb then
+    raise exception 'Legacy boards did not get valid empty arrays';
   end if;
   if exists(select 1 from astra_read_publication(null))
       or exists(select 1 from astra_read_publication_original(current_setting('astra_test.share_id')::uuid)) then
