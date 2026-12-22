@@ -113,7 +113,7 @@ function rasterFigures(image, letters, colored) {
       const lo = Math.min(data[i], data[i + 1], data[i + 2]);
       const at = Math.floor(y / size) * columns + Math.floor(x / size);
       const visible = colored ? hi - lo >= 55 && lo <= 176 : hi <= 160 && hi - lo < 55;
-      if (visible && !letterCells[at] && data[i + 3] > 180) {
+      if (visible && (colored || !letterCells[at]) && data[i + 3] > 180) {
         cells[at] = 1;
       }
     }
@@ -139,6 +139,9 @@ function rasterFigures(image, letters, colored) {
     }
     const w = maxX - minX + 1, h = maxY - minY + 1;
     if (w / columns < .08 || h / rows < .033 || queue.length / (w * h) > .55) continue;
+    // Typed labels can touch a colored side of the diagram. Reject a group dominated by
+    // text, while keeping the connecting pixels of a larger figure intact.
+    if (colored && queue.filter(value => letterCells[value]).length / queue.length > .7) continue;
     const edgePixels = queue.filter(value => {
       const x = value % columns, y = Math.floor(value / columns);
       return Math.min(x - minX, maxX - x, y - minY, maxY - y) < 2;

@@ -8,7 +8,7 @@ const line = (x0, y0, x1, y1) => ({
   rect: [Math.min(x0, x1) - 1, Math.min(y0, y1) - 1, Math.max(x0, x1) + 1, Math.max(y0, y1) + 1],
   inkLists: [new Float32Array([x0, y0, x1, y1])],
 });
-function raster(segments) {
+function raster(segments, color = [0, 0, 0]) {
   const {width, height} = viewport;
   const data = new Uint8ClampedArray(width * height * 4).fill(255);
   for (const [x0, y0, x1, y1] of segments) {
@@ -19,7 +19,7 @@ function raster(segments) {
       for (let dy = -1; dy <= 1; dy++) {
         for (let dx = -1; dx <= 1; dx++) {
           const offset = ((y + dy) * width + x + dx) * 4;
-          data.fill(0, offset, offset + 3);
+          data.set(color, offset);
         }
       }
     }
@@ -34,6 +34,14 @@ test('connected straight edges identify a grayscale triangle', () => {
   assert.equal(figures(result).length, 1);
   const [block] = figures(result);
   assert.ok(block.rect.x < 60 / 300 && block.rect.x + block.rect.w > 180 / 300);
+});
+
+test('a colored triangle retains its whole outline when a printed label touches a side', () => {
+  const image = raster([[40, 180, 172, 95], [172, 95, 159, 180], [159, 180, 40, 180]], [18, 36, 185]);
+  const items = [{str: 'r₁', width: 11, height: 10, transform: [10, 0, 0, 10, 80, 179]},
+    {str: 'r₂', width: 11, height: 10, transform: [10, 0, 0, 10, 101, 140]}];
+  const [figure] = figures(extractPdfLayout(viewport, items, [], image));
+  assert.ok(figure.rect.x < 40 / 300 && figure.rect.x + figure.rect.w > 172 / 300);
 });
 
 test('long underlines and isolated fraction bars stay with transcription', () => {
