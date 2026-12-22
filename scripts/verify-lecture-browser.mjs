@@ -862,7 +862,10 @@ async function testFigures(page) {
     };
     return {shaft: position(.2), vertex: position(160 / 315)};
   });
+  await page.mouse.click(...ink.shaft);
+  await page.keyboard.down('Control');
   await page.mouse.dblclick(...ink.shaft);
+  await page.keyboard.up('Control');
   await page.mouse.move(...ink.vertex);
   await page.mouse.down();
   await page.mouse.move(ink.vertex[0], ink.vertex[1] + 40, {steps: 8});

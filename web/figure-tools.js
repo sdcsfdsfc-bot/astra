@@ -152,7 +152,7 @@ export async function openFigure({dialog, mode, note, block, account, refreshSes
     stage.replaceChildren();
     actions.replaceChildren();
     idleMessage = elements.length || !imported ? '' : '선이 감지되지 않았어요. 편집기에서 직접 그릴 수 있어요.';
-    help.textContent = '선이나 화살표를 두 번 누르고 점을 끌어 옮기세요. 선택한 선의 도구에서 화살촉도 바꿀 수 있어요.';
+    help.textContent = '선이나 화살표를 선택한 뒤 메뉴에서 꼭짓점 수정을 누르세요. PC에서는 Ctrl 또는 ⌘를 누른 채 두 번 클릭해도 열려요.';
     unmount = editor.mountEditor(stage, {elements, imported, onReady: instance => { api = instance; }});
     actions.append(
       button('JPG 저장', () => run(async () => {

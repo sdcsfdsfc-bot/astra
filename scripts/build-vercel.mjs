@@ -35,4 +35,4 @@ await build({
   assetNames: 'assets/[name]-[hash]',
   legalComments: 'external',
 });
-await cp('node_modules/@excalidraw/excalidraw/dist/prod/fonts', target + '/figure-editor', {recursive: true});
+await cp('node_modules/@excalidraw/excalidraw/dist/prod/fonts', target + '/figure-editor/fonts', {recursive: true});
