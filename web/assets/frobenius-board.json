@@ -1,0 +1,10 @@
+{
+  "cards": [
+    {"id":"top-terms","x":60,"y":69,"w":290,"h":158,"color":"mint","title":"xⁿ⁺ᵗ 항","text":"y  →  1\n3xy′  →  3(n+t)\nx²y″  →  (n+t)(n+t−1)"},
+    {"id":"top-sum","x":416,"y":69,"w":284,"h":158,"color":"mint","title":"계수를 더하면","text":"1 + 3(n+t) + (n+t)(n+t−1)\n= (n+t+1)²"},
+    {"id":"bottom-terms","x":60,"y":279,"w":290,"h":145,"color":"violet","title":"xⁿ⁺ᵗ⁻¹ 항","text":"−y′  →  −(n+t)\n−xy″  →  −(n+t)(n+t−1)"},
+    {"id":"bottom-sum","x":416,"y":279,"w":284,"h":145,"color":"violet","title":"계수를 더하면","text":"−(n+t) − (n+t)(n+t−1)\n= −(n+t)²"}
+  ],
+  "edges":[{"from":"top-terms","to":"top-sum"},{"from":"bottom-terms","to":"bottom-sum"}],
+  "strokes":[]
+}

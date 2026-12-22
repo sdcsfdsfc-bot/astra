@@ -1,0 +1,509 @@
+'use strict';
+const icons = {
+  plus:'<path d="M12 5v14M5 12h14"/>',menu:'<path d="M4 6h16M4 12h16M4 18h16"/>',
+  board:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M10 9v11"/>',
+  lock:'<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+  file:'<path d="M6 3h8l4 4v14H6zM14 3v5h4M9 13h6M9 17h6"/>',
+  search:'<circle cx="10" cy="10" r="5.5"/><path d="m15 15 5 5"/>',
+  check:'<path d="m5 12 4 4L19 6"/>',
+  edit:'<path d="m4 16-1 5 5-1L20 8l-4-4zM14 6l4 4"/>',
+  pen:'<path d="m3 21 4-1L21 6l-3-3L4 17zM15 6l3 3"/>',
+  download:'<path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/>',
+  upload:'<path d="M12 16V4m-4 4 4-4 4 4M5 16v4h14v-4"/>',
+  expand:'<path d="M8 4H4v4m12-4h4v4m0 8v4h-4M4 16v4h4"/>',
+  spark:'<path d="m10 3 1.8 5.2L17 10l-5.2 1.8L10 17l-1.8-5.2L3 10l5.2-1.8zM18 13l1 2 2 1-2 1-1 2-1-2-2-1 2-1z"/>',
+  text:'<path d="M4 6h16M4 12h16M4 18h10"/>',eye:'<path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.6"/>',
+  pointer:'<path d="M5 3 19 12l-6 .8-2.7 5.7z"/>',connection:'<path d="M7 6h4l4 12h2"/><circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/>',
+  undo:'<path d="M8 5 4 9l4 4M4 9h10a5 5 0 0 1 0 10"/>',folder:'<path d="M3 6h7l2 2h9v12H3z"/>'
+};
+const icon = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+(icons[name]||'')+'</svg>';
+const $ = id=>document.getElementById(id);
+document.querySelectorAll('[data-icon]').forEach(el=>{el.innerHTML=icon(el.dataset.icon);});
+
+const state={notes:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null};
+const W=750,H=475,brush='#21614f';
+const board=$('board-surface'), paths=$('board-lines'), cards=$('board-cards');
+const $workspace=$('workspace'), saveBtn=$('save-note');
+const noteDialog=$('note-dialog'), cardDialog=$('card-dialog'), aiDialog=$('ai-dialog');
+const noteForm=$('note-form'), cardForm=$('card-form');
+let editingCard=null, noteDialogMode='new', drag=null, draw=null, scale=1, saveTimer, toastTimer;
+const aiPrompt='이 손필기를 한국어로 원문 순서에 따라 옮겨줘. 풀이 줄과 부호, 첨자를 보존하고 수식은 $...$ 또는 $$...$$ LaTeX로 작성해줘. 판독이 애매한 곳은 [판독 확인], 덧붙인 설명은 [보충]으로 표시해줘.';
+$('ai-prompt').value=aiPrompt;
+
+function item(tag,cls,text){
+  const node=document.createElement(tag);
+  if(cls) node.className=cls;
+  if(text!==undefined) node.textContent=text;
+  return node;
+}
+function notify(message){
+  $('toast').textContent=message;
+  $('toast').hidden=false;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>$('toast').hidden=true,4200);
+}
+function status(message){
+  $('save-status').textContent=message;
+  saveBtn.disabled=!state.current || !state.dirty || Boolean(state.saving) || state.busy;
+}
+function endpoint(id=state.current?.id){return '/api/notes'+(id?'/'+encodeURIComponent(id):'');}
+async function api(path,opts) {
+  const response=await fetch(path,opts);
+  let data;
+  try{data=await response.json();}catch{throw new Error('사이트에 연결할 수 없어요. 다시 열어 주세요.');}
+  if(!response.ok) {
+    const error=new Error(data.error||'다시 시도해 주세요.');
+    error.status=response.status;
+    throw error;
+  }
+  return data;
+}
+function jsonRequest(method,body){return {method,headers:{'content-type':'application/json'},body:JSON.stringify(body)};}
+const clone=(value)=>JSON.parse(JSON.stringify(value));
+const cardById=(id)=>state.current?.board.cards.find(c=>c.id===id);
+
+function renderSidebar(){
+  const options=['미분방정식','다변수미적분','딥러닝 기초'];
+  const subjects=Array.from(new Set([...options,...state.notes.map(n=>n.subject)]));
+  $('course-options').replaceChildren(...subjects.map(s=>{const e=document.createElement('option');e.value=s;return e;}));
+  const collection=[['','전체 노트',state.notes.length],...subjects.map(x=>[x,x,state.notes.filter(n=>n.subject===x).length])];
+  $('subjects').replaceChildren(...collection.map(([id,label,count])=>{
+    const button=item('button','subject'+(state.subject===id?' active':''));
+    button.type='button';button.dataset.subject=id;button.setAttribute('aria-pressed',String(state.subject===id));
+    const mark=item('span');mark.innerHTML=icon(id?'folder':'board');
+    button.append(mark,item('span','',label),item('span','count',String(count)));return button;
+  }));
+  const term=state.search.trim().toLocaleLowerCase();
+  const filtered=state.notes.filter(n=>(!state.subject||n.subject===state.subject) && (!term||[n.title,n.subject,n.body].some(s=>s.toLocaleLowerCase().includes(term))));
+  $('notes').replaceChildren(...filtered.map(n=>{
+    const button=item('button','note-item'+(state.current?.id===n.id?' active':''));
+    button.type='button';button.dataset.id=n.id;button.title=n.title;
+    if(state.current?.id===n.id)button.setAttribute('aria-current','page');
+    const mark=item('span');mark.innerHTML=icon('file');
+    button.append(mark,item('span','',n.title));return button;
+  }));
+  if(!filtered.length)$('notes').append(item('p','side-heading','해당 노트가 없어요.'));
+}
+
+function renderMeta(){
+  for(const id of ['course-label','crumb-subject']) $(id).textContent=state.current.subject;
+  $('note-title').textContent=state.current.title;
+  document.title=state.current.title+' · 필기실';
+}
+function renderOriginal(){
+  const attachment=state.current.attachment;
+  const stage=$('original-stage'), link=$('open-original');
+  stage.replaceChildren();link.hidden=!attachment;
+  $('file-name').textContent=attachment?.name||'PNG, JPG, WEBP, GIF, PDF · 최대 8MB';
+  if(!attachment){
+    const empty=item('div','empty'), mark=item('span');mark.dataset.icon='upload';mark.innerHTML=icon('upload');
+    const btn=item('button','btn compact','원본 선택');btn.dataset.action='upload';btn.type='button';
+    empty.append(mark,item('p','','손필기 사진이나 PDF를 올려 주세요.'),btn);stage.append(empty);return;
+  }
+  link.href=attachment.url;
+  if(attachment.type==='application/pdf'){
+    const frame=item('iframe');frame.title='손필기 PDF 원본';frame.src=attachment.url;stage.append(frame);
+  }else{
+    const img=item('img');img.src=attachment.url;img.alt=attachment.name+' 손필기 원본';stage.append(img);
+  }
+}
+function renderNote(){
+  if(!state.current)return;
+  $('loading').hidden=true;$workspace.hidden=false;
+  renderMeta();renderSidebar();renderOriginal();
+  $('transcript').value=state.current.body;setMode('select');setTab(state.tab);renderBoard();
+  status(state.dirty?'저장 대기 중':'저장됨');
+}
+function selectNote(id){
+  if(state.busy)return;
+  const next=state.notes.find(n=>n.id===id);
+  if(!next)return;
+  state.current=next;state.dirty=false;state.change=0;state.tab='board';state.undo=[];state.linkFrom=null;
+  renderNote();setSidebar(false);
+}
+function updatedNote(row,applyContent){
+  const current=state.current, i=state.notes.findIndex(n=>n.id===row.id);
+  if(current?.id===row.id){
+    if(applyContent)Object.assign(current,row);
+    else Object.assign(current,{revision:row.revision,updatedAt:row.updatedAt,attachment:row.attachment});
+  }else if(i>=0)state.notes[i]=row;
+}
+function dirty(){
+  state.dirty=true;state.change++;status('편집 중');
+  clearTimeout(saveTimer);
+  saveTimer=setTimeout(()=>void save(),1400);
+}
+async function save(){
+  if(!state.current || !state.dirty) return true;
+  if(state.busy) return false;
+  if(state.saving){await state.saving;return state.dirty?save():true;}
+  clearTimeout(saveTimer);
+  const current=state.current, version=state.change;
+  const body={title:current.title,subject:current.subject,body:current.body,board:clone(current.board),revision:current.revision};
+  state.saving=(async()=>{
+    status('저장 중…');
+    try{
+      const stored=await api(endpoint(current.id),jsonRequest('PATCH',body));
+      if(state.current?.id===current.id){
+        updatedNote(stored,false);
+        const clean=version===state.change;
+        if(clean)state.dirty=false;
+        status(clean?'저장됨':'편집 중');
+      }
+      return true;
+    }catch(error){status('저장 실패');notify(error.message);return false;}
+  })();
+  const result=await state.saving;
+  state.saving=null;saveBtn.disabled=!state.dirty||state.busy;
+  if(!result)clearTimeout(saveTimer);
+  return result;
+}
+
+function setSidebar(open){
+  const shouldOpen=open??!$('sidebar').classList.contains('open');
+  $('sidebar').classList.toggle('open',shouldOpen);
+  document.querySelector('.mobile-menu').setAttribute('aria-expanded',String(shouldOpen));
+}
+function setTab(name){
+  state.tab=name;
+  for(const x of ['board','text','read']){
+    const selected=x===name;
+    const tab=document.querySelector('[data-tab="'+x+'"]');
+    tab.setAttribute('aria-selected',String(selected));tab.tabIndex=selected?0:-1;
+    $('view-'+x).hidden=!selected;
+  }
+  if(name==='read')renderReading();
+  if(name==='board')resizeBoard();
+}
+
+const ns='http://www.w3.org/2000/svg';
+function svg(tag,attrs){
+  const el=document.createElementNS(ns,tag);
+  for(const [key,value] of Object.entries(attrs))el.setAttribute(key,String(value));
+  return el;
+}
+function setMode(mode){
+  state.mode=mode;state.linkFrom=null;board.dataset.mode=mode;
+  document.querySelectorAll('[data-mode]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.mode===mode)));
+  $('board-hint').textContent=mode==='link'?'시작 카드와 연결할 카드를 차례로 누르세요. 연결선을 눌러 지울 수 있어요.':mode==='pen'?'보드의 빈 곳에 펜이나 손가락으로 그려요.':'카드 상단을 끌어 옮기고, 연필 버튼으로 내용을 고쳐요.';
+  if(state.current)renderBoard();
+}
+function resizeBoard(){
+  const max=$('board-stage').parentElement.clientWidth;
+  if(!max)return;
+  scale=Math.max(.73,max/W);
+  board.style.transform='scale('+scale+')';
+  $('board-stage').style.width=(W*scale)+'px';
+  $('board-stage').style.height=(H*scale)+'px';
+}
+new ResizeObserver(resizeBoard).observe($('board-stage').parentElement);
+
+function boardSnapshot(){
+  const now=clone(state.current.board);
+  state.undo.push(now);
+  if(state.undo.length>20)state.undo.shift();
+  $('undo').disabled=false;
+  return now;
+}
+function renderLines(){
+  const current=state.current.board;
+  const marker=svg('marker',{id:'arrowhead',markerWidth:9,markerHeight:9,refX:8,refY:4.5,orient:'auto',markerUnits:'userSpaceOnUse'});
+  marker.append(svg('path',{d:'M0 0 8 4.5 0 9',fill:'none',stroke:'#53806c','stroke-width':1.7}));
+  const defs=svg('defs',{});defs.append(marker);paths.replaceChildren(defs);
+  for(const e of current.edges){
+    const a=cardById(e.from),b=cardById(e.to);
+    if(!a||!b)continue;
+    const right=b.x+b.w/2>=a.x+a.w/2, sign=right?1:-1;
+    const sx=right?a.x+a.w:a.x, sy=a.y+a.h/2, ex=right?b.x:b.x+b.w, ey=b.y+b.h/2;
+    const pull=Math.max(24,Math.abs(ex-sx)/2);
+    const d=['M',sx,sy,'C',sx+sign*pull,sy,ex-sign*pull,ey,ex,ey].join(' ');
+    const cluster=svg('g',{});
+    cluster.append(svg('path',{class:'edge',d,'marker-end':'url(#arrowhead)'}));
+    cluster.append(svg('path',{class:'edge-hit',d,'data-edge':e.from+':'+e.to}));
+    paths.append(cluster);
+  }
+  const strokes=draw?[...current.strokes,draw.stroke]:current.strokes;
+  for(const s of strokes){
+    if(!s.points.length)continue;
+    const d=s.points.map(([x,y],index)=>(index?'L':'M')+x+' '+y).join(' ');
+    paths.append(s.points.length===1?svg('circle',{cx:s.points[0][0],cy:s.points[0][1],r:2,fill:s.color}):svg('path',{d,stroke:s.color,'stroke-width':3,'stroke-linecap':'round','stroke-linejoin':'round',fill:'none'}));
+  }
+}
+function renderBoard(){
+  if(!state.current)return;
+  const list=state.current.board.cards;
+  $('undo').disabled=!state.undo.length;
+  cards.replaceChildren(...list.map(c=>{
+    const box=item('article','board-card'+(state.linkFrom===c.id?' link-source':''));
+    box.dataset.card=c.id;box.dataset.color=c.color;
+    Object.assign(box.style,{left:c.x+'px',top:c.y+'px',width:c.w+'px',height:c.h+'px'});
+    const header=item('header');
+    const grip=item('span','card-grip',c.title);grip.dataset.grip=c.id;grip.title=c.title;grip.tabIndex=0;grip.setAttribute('aria-label',c.title+' 카드 이동');
+    const edit=item('button','card-edit');edit.type='button';edit.dataset.editCard=c.id;edit.setAttribute('aria-label',c.title+' 편집');edit.innerHTML=icon('edit');
+    header.append(grip,edit);box.append(header,item('div','card-body',c.text));return box;
+  }));
+  if(!list.length)cards.append(item('div','empty-board',state.mode==='pen'?'여기에 그려 보세요.':'카드를 추가하거나 펜으로 그려 보세요.'));
+  renderLines();resizeBoard();
+}
+function newCard() {
+  editingCard=null;
+  $('card-dialog-title').textContent='카드 추가';$('delete-card').hidden=true;
+  cardForm.reset();cardDialog.showModal();
+}
+function editCard(id){
+  const c=cardById(id);
+  if(!c)return;
+  editingCard=id;$('card-dialog-title').textContent='카드 편집';$('delete-card').hidden=false;
+  for(const key of ['title','text','color'])cardForm.elements[key].value=c[key];
+  cardDialog.showModal();
+}
+function connectTo(id){
+  if(!state.linkFrom){state.linkFrom=id;$('board-hint').textContent='연결할 다른 카드를 누르세요.';renderBoard();return;}
+  const from=state.linkFrom;
+  if(from!==id && !state.current.board.edges.some(e=>e.from===from && e.to===id)){
+    boardSnapshot();state.current.board.edges.push({from,to:id});dirty();
+  }
+  setMode('link');
+}
+function coordinate(ev){
+  const layout=board.getBoundingClientRect();
+  return [Math.round(Math.max(0,Math.min(W,(ev.clientX-layout.left)/scale))),Math.round(Math.max(0,Math.min(H,(ev.clientY-layout.top)/scale)))];
+}
+board.addEventListener('keydown',ev=>{
+  const grip=ev.target.closest('[data-grip]');
+  const motion={ArrowLeft:[-12,0],ArrowRight:[12,0],ArrowUp:[0,-12],ArrowDown:[0,12]}[ev.key];
+  if(!motion||!grip||state.mode!=='select'||state.busy)return;
+  const card=cardById(grip.dataset.grip);if(!card)return;
+  ev.preventDefault();boardSnapshot();
+  card.x=Math.max(0,Math.min(W-card.w,card.x+motion[0]));
+  card.y=Math.max(0,Math.min(H-card.h,card.y+motion[1]));
+  renderBoard();cards.querySelector('[data-grip="'+CSS.escape(card.id)+'"]')?.focus();dirty();
+});
+board.addEventListener('pointerdown',ev=>{
+  if(!state.current||state.busy||ev.button!==0||drag||draw)return;
+  const grip=ev.target.closest('[data-grip]');
+  if(state.mode==='pen'&&!ev.target.closest('.board-card')){
+    ev.preventDefault();board.setPointerCapture(ev.pointerId);
+    draw={pointer:ev.pointerId,stroke:{color:brush,points:[coordinate(ev)]}};renderLines();
+  } else if(grip&&state.mode==='select'){
+    ev.preventDefault();
+    const card=cardById(grip.dataset.grip);
+    if(!card)return;
+    board.setPointerCapture(ev.pointerId);
+    drag={pointer:ev.pointerId,id:card.id,startX:ev.clientX,startY:ev.clientY,x:card.x,y:card.y,snapshot:clone(state.current.board),moved:false};
+  }
+});
+board.addEventListener('pointermove',ev=>{
+  if(draw&&draw.pointer===ev.pointerId){
+    if(draw.stroke.points.length<590){
+      const point=coordinate(ev), last=draw.stroke.points.at(-1);
+      if(Math.hypot(point[0]-last[0],point[1]-last[1])>=2)draw.stroke.points.push(point);
+      renderLines();
+    }
+    return;
+  }
+  if(!drag||drag.pointer!==ev.pointerId)return;
+  const dx=(ev.clientX-drag.startX)/scale,dy=(ev.clientY-drag.startY)/scale;
+  if(Math.hypot(dx,dy)<3&&!drag.moved)return;
+  const current=cardById(drag.id), element=cards.querySelector('[data-card="'+CSS.escape(drag.id)+'"]');
+  if(!current||!element)return;
+  drag.moved=true;
+  current.x=Math.round(Math.max(0,Math.min(W-current.w,drag.x+dx)));
+  current.y=Math.round(Math.max(0,Math.min(H-current.h,drag.y+dy)));
+  element.style.left=current.x+'px';element.style.top=current.y+'px';renderLines();
+});
+function releasePointer(ev,commit){
+  if(draw&&draw.pointer===ev.pointerId){
+    const stroke=draw.stroke;draw=null;
+    if(commit&&state.current.board.strokes.length<300){boardSnapshot();state.current.board.strokes.push(stroke);dirty();}
+    renderLines();
+  }
+  if(drag&&drag.pointer===ev.pointerId){
+    if(drag.moved){
+      if(commit){state.undo.push(drag.snapshot);if(state.undo.length>20)state.undo.shift();dirty();}
+      else state.current.board=drag.snapshot;
+    }
+    drag=null;renderBoard();
+  }
+}
+board.addEventListener('pointerup',ev=>releasePointer(ev,true));
+board.addEventListener('pointercancel',ev=>releasePointer(ev,false));
+
+function renderInline(node,content){
+  const bits=content.split(/(\$[^$\n]+\$|\*\*[^*\n]+\*\*|\x60[^\x60\n]+\x60)/g);
+  for(const bit of bits){
+    if(!bit)continue;
+    if(bit.startsWith('$') && bit.endsWith('$') && bit.length>2){
+      const span=item('span');renderMath(span,bit.slice(1,-1),false);node.append(span);
+    }else if(bit.startsWith('**')&&bit.endsWith('**')&&bit.length>4)node.append(item('strong','',bit.slice(2,-2)));
+    else if(bit.charCodeAt(0)===96&&bit.charCodeAt(bit.length-1)===96&&bit.length>2)node.append(item('code','',bit.slice(1,-1)));
+    else node.append(document.createTextNode(bit));
+  }
+}
+function renderMath(node,tex,display){
+  if(window.katex){
+    window.katex.render(tex,node,{displayMode:display,throwOnError:false,trust:false,maxExpand:1000,maxSize:14});
+  }else{node.classList.add('math-fallback');node.textContent=tex;}
+}
+function renderReading(){
+  const out=$('reading');out.replaceChildren();
+  const body=state.current.body.trim();
+  if(!body){out.append(item('p','','전사 편집 탭에 글을 쓰면 여기에 표시돼요.'));return;}
+  const lines=body.split(/\r?\n/);
+  let list=null;
+  for(let i=0;i<lines.length;i++){
+    let text=lines[i].trim();
+    if(!text){list=null;continue;}
+    if(text.startsWith('$$')){
+      list=null;const mathBox=item('div','math-block');
+      let tex=text.slice(2);
+      if(tex.endsWith('$$'))tex=tex.slice(0,-2);
+      else{
+        while(i+1<lines.length){
+          const next=lines[++i], end=next.indexOf('$$');
+          tex+='\n'+(end<0?next:next.slice(0,end));
+          if(end>=0)break;
+        }
+      }
+      renderMath(mathBox,tex.trim(),true);out.append(mathBox);continue;
+    }
+    const header=/^(#{1,4})\s+(.+)$/.exec(text);
+    if(header){list=null;const e=item('h'+header[1].length);renderInline(e,header[2]);out.append(e);continue;}
+    if(/^- /.test(text)){
+      if(!list){list=item('ul');out.append(list);}
+      const e=item('li');renderInline(e,text.slice(2));list.append(e);continue;
+    }
+    list=null;const e=item('p');renderInline(e,text);out.append(e);
+  }
+}
+function openNoteDialog(mode){
+  noteDialogMode=mode;noteForm.reset();
+  $('note-dialog-title').textContent=mode==='new'?'새 노트':'제목과 과목 편집';
+  noteForm.elements.subject.value=mode==='new'?state.subject||state.current?.subject||'':state.current.subject;
+  noteForm.elements.title.value=mode==='new'?'':state.current.title;
+  noteDialog.showModal();
+}
+function exportNote(){
+  const n=state.current;
+  const cards=n.board.cards.length?'\n\n## 풀이 보드\n\n'+n.board.cards.map(c=>'### '+c.title+'\n\n'+c.text).join('\n\n'):'';
+  const text=n.body.trim()?n.body:'# '+n.title;
+  const url=URL.createObjectURL(new Blob([text+cards+'\n'],{type:'text/markdown;charset=utf-8'}));
+  const link=item('a');link.href=url;link.download=(n.title.replace(/[\\/:*?"<>|]/g,'-').trim()||'노트')+'.md';
+  link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+async function upload(file){
+  if(!file||!state.current||state.busy)return;
+  if(file.size>8_000_000){notify('파일은 8MB까지 올릴 수 있어요.');return;}
+  if(!await save())return;
+  state.busy=true;status('업로드 중…');
+  try{
+    const data=await api(endpoint()+'/file',{method:'PUT',headers:{'content-type':file.type||'application/octet-stream','x-file-name':encodeURIComponent(file.name)},body:file});
+    updatedNote(data,false);renderOriginal();notify('원본을 올렸어요.');
+  }catch(error){notify(error.message);}
+  finally{state.busy=false;status(state.dirty?'편집 중':'저장됨');$('file-input').value='';if(state.dirty){clearTimeout(saveTimer);saveTimer=setTimeout(()=>void save(),500);}}
+}
+function openAI(){
+  $('ai-info').textContent=state.ai?'노트에 올린 이미지에서 수식과 풀이를 읽어요. 적용하기 전에 전사 결과를 확인할 수 있어요.':'ChatGPT에 원본과 아래 요청을 보내고, 받은 결과를 여기에 붙여넣으세요.';
+  $('ai-run').hidden=!state.ai;
+  $('ai-result').value='';aiDialog.showModal();
+}
+async function runAI(){
+  const button=$('ai-run');button.disabled=true;button.textContent='원본을 읽는 중…';
+  try{const data=await api(endpoint()+'/transcribe',{method:'POST'});$('ai-result').value=data.body;}
+  catch(error){notify(error.message);}
+  finally{button.disabled=false;button.textContent='원본 전사';}
+}
+async function copyPrompt(){
+  try{await navigator.clipboard.writeText(aiPrompt);notify('전사 요청을 복사했어요.');}
+  catch{$('ai-prompt').focus();$('ai-prompt').select();notify('선택한 요청을 복사해 주세요.');}
+}
+
+$('search').addEventListener('input',ev=>{state.search=ev.target.value;renderSidebar();});
+$('transcript').addEventListener('input',ev=>{if(!state.current)return;state.current.body=ev.target.value;dirty();});
+$('file-input').addEventListener('change',ev=>void upload(ev.target.files[0]));
+saveBtn.addEventListener('click',()=>void save());
+window.addEventListener('beforeunload',ev=>{if(state.dirty){ev.preventDefault();ev.returnValue='';}});
+noteForm.addEventListener('submit',async ev=>{
+  ev.preventDefault();const fields=new FormData(noteForm),input={title:fields.get('title').trim(),subject:fields.get('subject').trim()};
+  if(!input.title||!input.subject||state.busy)return;
+  if(noteDialogMode==='edit'){
+    Object.assign(state.current,input);renderMeta();renderSidebar();dirty();noteDialog.close();return;
+  }
+  if(!await save())return;
+  state.busy=true;
+  try{const note=await api('/api/notes',jsonRequest('POST',input));state.notes.unshift(note);state.subject='';state.search='';$('search').value='';noteDialog.close();state.busy=false;selectNote(note.id);}
+  catch(error){notify(error.message);}finally{state.busy=false;}
+});
+cardForm.addEventListener('submit',ev=>{
+  ev.preventDefault();
+  const d=new FormData(cardForm), change={title:d.get('title').trim(),text:d.get('text'),color:d.get('color')};
+  if(!change.title || !state.current || state.busy)return;
+  boardSnapshot();
+  if(editingCard){const c=cardById(editingCard);if(c)Object.assign(c,change);}
+  else if(state.current.board.cards.length<100){
+    const offset=(state.current.board.cards.length%5)*24;
+    state.current.board.cards.push({id:crypto.randomUUID(),x:18+offset,y:23+offset,w:244,h:144,...change});
+  }else{notify('이 보드의 카드 수가 한도에 도달했어요.');return;}
+  cardDialog.close();renderBoard();dirty();
+});
+document.querySelector('.tabs').addEventListener('keydown',ev=>{
+  if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;
+  const choices=['board','text','read'], idx=choices.indexOf(state.tab);
+  const next=choices[(idx+(ev.key==='ArrowRight'?1:2))%3];
+  ev.preventDefault();setTab(next);document.querySelector('[data-tab="'+next+'"]').focus();
+});
+document.addEventListener('click',async ev=>{
+  const closer=ev.target.closest('[data-close]');if(closer){$(closer.dataset.close).close();return;}
+  const filter=ev.target.closest('[data-subject]');
+  if(filter){state.subject=filter.dataset.subject;renderSidebar();return;}
+  const entry=ev.target.closest('.note-item');
+  if(entry){if(entry.dataset.id===state.current?.id){setSidebar(false);return;}if(await save())selectNote(entry.dataset.id);return;}
+  const tab=ev.target.closest('[data-tab]');if(tab&&state.current){setTab(tab.dataset.tab);return;}
+  const requestedMode=ev.target.closest('[data-mode]');if(requestedMode&&state.current){setMode(requestedMode.dataset.mode);return;}
+  const e=ev.target.closest('[data-action]'), action=e?.dataset.action;
+  if(action==='sidebar'){setSidebar();return;}
+  if(action==='new-note'){if($workspace.hidden){notify('노트 저장소에 연결한 뒤 만들 수 있어요.');return;}openNoteDialog('new');return;}
+  if(!state.current)return;
+  if(action==='note-details')openNoteDialog('edit');
+  else if(action==='download')exportNote();
+  else if(action==='upload')$('file-input').click();
+  else if(action==='add-card')newCard();
+  else if(action==='undo'&&state.undo.length){state.current.board=state.undo.pop();renderBoard();dirty();}
+  else if(action==='delete-card'&&editingCard){
+    boardSnapshot();const current=state.current.board;
+    current.cards=current.cards.filter(c=>c.id!==editingCard);
+    current.edges=current.edges.filter(x=>x.from!==editingCard&&x.to!==editingCard);
+    cardDialog.close();renderBoard();dirty();
+  }else if(action==='ai')openAI();
+  else if(action==='copy-prompt')await copyPrompt();
+  else if(action==='transcribe')await runAI();
+  else if(action==='apply-ai'){
+    let text=$('ai-result').value.trim();
+    if(!text){notify('변환한 글을 입력해 주세요.');return;}
+    text=text.replace(/^\x60{3}(?:markdown|md)?\s*\n/i,'').replace(/\n\x60{3}\s*$/,'');
+    const addition=[state.current.body.trimEnd(),text].filter(Boolean).join('\n\n');
+    if(addition.length>100000){notify('노트가 너무 길어요. 새 노트에 붙여넣어 주세요.');return;}
+    state.current.body=addition;$('transcript').value=addition;aiDialog.close();setTab('text');dirty();
+  }else{
+    const edit=ev.target.closest('[data-edit-card]');if(edit){editCard(edit.dataset.editCard);return;}
+    const card=ev.target.closest('[data-card]');if(card&&state.mode==='link'){connectTo(card.dataset.card);return;}
+    const hit=ev.target.closest('[data-edge]');if(hit&&state.mode==='link'){
+      const [from,to]=hit.dataset.edge.split(':');boardSnapshot();
+      state.current.board.edges=state.current.board.edges.filter(e=>e.from!==from||e.to!==to);
+      renderBoard();dirty();
+    }
+  }
+});
+
+(async()=>{
+  try{
+    const initial=await api('/api/notes');
+    state.notes=initial.notes;state.ai=initial.aiAvailable;
+    const next=state.notes[0];
+    if(next)selectNote(next.id);
+    else{$('loading').textContent='표시할 노트가 없어요.';}
+  }catch(error){
+    $('loading').textContent=error.message;
+
+  }
+})();

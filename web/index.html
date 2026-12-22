@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f4f6f5"><meta name="description" content="손필기 원본과 편집 가능한 풀이를 함께 보관하는 공부 노트.">
+<title>필기실</title><link rel="icon" href="/icon.svg"><link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
+<script defer src="/app.js"></script>
+</head><body>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand"><img src="/icon.svg" alt="" width="38" height="38"><span>필기실<small>나의 공부 노트</small></span></div>
+    <button type="button" class="btn primary new-note" data-action="new-note"><span data-icon="plus"></span> 새 노트</button>
+    <nav aria-label="과목"><p class="side-heading">과목</p><div id="subjects"></div></nav>
+    <section class="notes-list" aria-label="노트 목록"><p class="side-heading">노트</p><label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="노트 검색" aria-label="노트 검색"></label><div id="notes"></div></section>
+    <div class="sidebar-foot"><span data-icon="lock"></span> 내 학습 공간</div>
+  </aside>
+  <main class="work">
+    <header class="topbar">
+      <div class="crumb"><button class="btn icon-btn mobile-menu" type="button" data-action="sidebar" aria-label="노트 목록 열기" aria-expanded="false"><span data-icon="menu"></span></button><span>공부 노트</span><span class="crumb-slash">/</span><span id="crumb-subject">전체 과목</span></div>
+      <div class="top-actions"><output id="save-status" aria-live="polite"></output><button type="button" class="btn primary save-btn" id="save-note" disabled><span data-icon="check"></span> 저장</button></div>
+    </header>
+    <div class="main-inner">
+      <section id="loading" class="loading" aria-live="polite">노트를 불러오는 중…</section>
+      <div id="workspace" hidden>
+        <header class="note-header">
+          <div><p class="course-eyebrow" id="course-label"></p><h1 id="note-title"></h1></div>
+          <div class="note-actions"><button class="btn subtle" type="button" data-action="note-details"><span data-icon="edit"></span> 제목 편집</button><button class="btn subtle" type="button" data-action="download"><span data-icon="download"></span> 내보내기</button></div>
+        </header>
+        <div class="note-layout">
+          <section class="panel original-panel" aria-labelledby="original-label">
+            <header class="panel-top"><div class="panel-title"><span class="section-icon" data-icon="file"></span><h2 id="original-label">손필기 원본</h2></div><button class="btn compact" type="button" data-action="upload"><span data-icon="upload"></span> 업로드</button><input type="file" id="file-input" accept="image/png,image/jpeg,image/webp,image/gif,application/pdf" hidden></header>
+            <div id="original-stage" class="original-stage"></div>
+            <div class="original-foot"><div id="file-name"></div><a id="open-original" class="btn icon-btn" target="_blank" rel="noopener" title="원본 크게 열기" aria-label="원본 크게 열기" hidden><span data-icon="expand"></span></a></div>
+          </section>
+          <section class="panel editor-panel" aria-labelledby="editor-label">
+            <header class="panel-top">
+              <div class="panel-title"><span class="section-icon board-color" data-icon="board"></span><h2 id="editor-label">풀이 노트</h2></div>
+              <button class="btn compact ai-btn" type="button" data-action="ai"><span data-icon="spark"></span> AI 전사</button>
+            </header>
+            <div class="tabs" role="tablist" aria-label="노트 보기">
+              <button class="tab" type="button" role="tab" aria-controls="view-board" data-tab="board" aria-selected="true"><span data-icon="board"></span> 보드</button>
+              <button class="tab" type="button" role="tab" aria-controls="view-text" data-tab="text" aria-selected="false"><span data-icon="text"></span> 전사 편집</button>
+              <button class="tab" type="button" role="tab" aria-controls="view-read" data-tab="read" aria-selected="false"><span data-icon="eye"></span> 읽기</button>
+            </div>
+            <div id="view-board" role="tabpanel">
+              <div class="board-toolbar" id="board-toolbar">
+                <button type="button" class="btn compact" data-action="add-card"><span data-icon="plus"></span> 카드 추가</button>
+                <button type="button" class="btn compact mode-button" data-mode="select" aria-pressed="true"><span data-icon="pointer"></span> 이동</button>
+                <button type="button" class="btn compact mode-button" data-mode="link" aria-pressed="false"><span data-icon="connection"></span> 연결</button>
+                <button type="button" class="btn compact mode-button" data-mode="pen" aria-pressed="false"><span data-icon="pen"></span> 펜</button>
+                <button type="button" class="btn compact" id="undo" data-action="undo" disabled><span data-icon="undo"></span> 실행 취소</button>
+              </div>
+              <p class="board-hint" id="board-hint" aria-live="polite">카드 상단을 끌어 옮기고, 연필 버튼으로 내용을 고쳐요.</p>
+              <div class="board-scroll"><div id="board-stage"><div id="board-surface" aria-label="풀이 보드"><svg id="board-lines" width="750" height="475" viewBox="0 0 750 475" aria-hidden="true"></svg><div id="board-cards"></div></div></div></div>
+            </div>
+            <div id="view-text" role="tabpanel" hidden><label for="transcript" class="visually-hidden">전사 노트</label><textarea id="transcript" spellcheck="false" placeholder="손필기를 옮겨 적거나 AI가 전사한 결과를 붙여넣으세요."></textarea><p class="editor-hint">수식은 <code>$...$</code> 또는 <code>$$...$$</code>로 넣고 읽기 탭에서 확인하세요.</p></div>
+            <div id="view-read" role="tabpanel" hidden><article id="reading" class="reading"></article></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<dialog id="note-dialog"><form id="note-form"><h2 id="note-dialog-title">새 노트</h2><label>제목<input name="title" required maxlength="130"></label><label>과목<input name="subject" list="course-options" required maxlength="50" placeholder="예: 미분방정식"></label><datalist id="course-options"></datalist><div class="dialog-actions"><button type="button" class="btn" data-close="note-dialog">취소</button><button class="btn primary" type="submit">확인</button></div></form></dialog>
+<dialog id="card-dialog"><form id="card-form"><h2 id="card-dialog-title">카드 편집</h2><label>제목<input name="title" required maxlength="130"></label><label>내용<textarea name="text" rows="5" maxlength="850"></textarea></label><label>색상<select name="color"><option value="mint">초록</option><option value="violet">보라</option><option value="blue">파랑</option><option value="sand">노랑</option></select></label><div class="dialog-actions"><button type="button" class="btn danger" id="delete-card" data-action="delete-card">카드 삭제</button><button type="button" class="btn" data-close="card-dialog">취소</button><button class="btn primary" type="submit">적용</button></div></form></dialog>
+<dialog id="ai-dialog"><div class="dialog-content"><h2>손필기 AI 전사</h2><p id="ai-info"></p><button type="button" class="btn primary" id="ai-run" data-action="transcribe" hidden><span data-icon="spark"></span> 원본 전사</button><label for="ai-prompt">ChatGPT에 붙여넣을 요청</label><textarea id="ai-prompt" readonly rows="4"></textarea><div class="ai-actions"><button class="btn" type="button" data-action="copy-prompt">요청 복사</button><a class="btn" href="https://chatgpt.com/" target="_blank" rel="noopener">ChatGPT 열기</a></div><label for="ai-result">변환한 글</label><textarea id="ai-result" rows="5" placeholder="전사 결과를 여기에 붙여넣으세요."></textarea><div class="dialog-actions"><button type="button" class="btn" data-close="ai-dialog">닫기</button><button id="apply-ai" type="button" class="btn primary" data-action="apply-ai">전사에 추가</button></div></div></dialog>
+<div role="status" aria-live="polite" id="toast" hidden></div>
+</body></html>
