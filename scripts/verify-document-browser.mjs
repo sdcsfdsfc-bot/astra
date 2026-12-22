@@ -44,7 +44,7 @@ function samplePdf() {
     '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 500 650] /Resources << >> /Contents 7 0 R /Annots [8 0 R] >>',
     '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     stream('BT /F1 30 Tf 40 540 Td (CALCULUS NOTES) Tj 0 -52 Td (Lecture transcript) Tj ET'),
-    stream('0.02 0.08 0.9 RG 3 w 30 180 m 110 350 l 190 180 l h S'),
+    stream('0.05 0.05 0.05 RG 3 w 30 180 m 110 350 l 190 180 l h S'),
     '<< /Type /Annot /Subtype /Ink /Rect [255 350 342 390] /InkList [[257 356 265 382 277 355 297 383 316 358 336 380]] /C [0 0 0] /BS << /W 2 >> >>',
   ];
   let content = '%PDF-1.4\n';
@@ -132,8 +132,8 @@ try {
   if (origin !== fixture) {
     let ready = false;
     for (let i = 0; i < 36; i++) {
-      const result = await fetch(origin + '/layout-editor.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
-      if (result?.ok && (await result.text()).includes('createLayoutEditor')) { ready = true; break; }
+      const result = await fetch(origin + '/figure-evidence.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
+      if (result?.ok && (await result.text()).includes('inkFigures')) { ready = true; break; }
       await delay(5000);
     }
     assert.ok(ready, 'The new layout editor was not served by the production domain.');

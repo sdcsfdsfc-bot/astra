@@ -33,7 +33,7 @@ jobs:
           package-manager-cache: false
       - run: npm install --package-lock=false
       - run: npm run build && npm run validate && node --check web/app.js && node --check scripts/deploy-cloudflare.mjs
-      - run: npm run build:vercel && node --check dist/vercel/app.js && node --test scripts/verify-google.mjs scripts/verify-supabase.mjs scripts/verify-sharing.mjs scripts/verify-board.mjs scripts/verify-region.mjs scripts/verify-markup.mjs
+      - run: npm run build:vercel && node --check dist/vercel/app.js && node --test scripts/verify-google.mjs scripts/verify-supabase.mjs scripts/verify-sharing.mjs scripts/verify-board.mjs scripts/verify-region.mjs scripts/verify-markup.mjs scripts/verify-pdf-figures.mjs
       - name: Verify Supabase SQL policies
         env:
           POSTGRES_CONTAINER: ${{ job.services.postgres.id }}

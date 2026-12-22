@@ -289,23 +289,25 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   }
 
   async function readLayout() {
-    let local;
+    const viewport = pdfPage ? pdfPage.getViewport({scale: 1}) : canvas;
+    const scale = Math.min(1.1, 610 / viewport.width);
+    const raster = window.document.createElement('canvas');
+    raster.width = Math.ceil(viewport.width * scale);
+    raster.height = Math.ceil(viewport.height * scale);
+    const context = raster.getContext('2d', {alpha: false, willReadFrequently: true});
+    let items = [], annotations = [];
     if (pdfPage) {
-      const viewport = pdfPage.getViewport({scale: 1});
-      const thumbnail = pdfPage.getViewport({scale: Math.min(1.1, 610 / viewport.width)});
-      const raster = window.document.createElement('canvas');
-      raster.width = Math.ceil(thumbnail.width);
-      raster.height = Math.ceil(thumbnail.height);
-      const context = raster.getContext('2d', {alpha: false, willReadFrequently: true});
-      const [text, annotations] = await Promise.all([
+      const [text, annotationsOnPage] = await Promise.all([
         pdfPage.getTextContent(), pdfPage.getAnnotations(),
-        pdfPage.render({canvas: raster, canvasContext: context, viewport: thumbnail, annotationMode: 0}).promise,
+        pdfPage.render({canvas: raster, canvasContext: context, viewport: pdfPage.getViewport({scale}), annotationMode: 0}).promise,
       ]);
-      local = extractPdfLayout(viewport, text.items, annotations, context.getImageData(0, 0, raster.width, raster.height));
-      raster.width = raster.height = 1;
+      items = text.items;
+      annotations = annotationsOnPage;
     } else {
-      local = [{kind: 'ink', body: '', id: crypto.randomUUID(), rect: fullPage, source: fullPage}];
+      context.drawImage(canvas, 0, 0, raster.width, raster.height);
     }
+    const local = extractPdfLayout(viewport, items, annotations, context.getImageData(0, 0, raster.width, raster.height));
+    raster.width = raster.height = 1;
     if (!canRecognize || signal.aborted) return {blocks: local, recognized: false, providerFailed: false};
     try {
       setMessage('배치와 손글씨·수식을 읽는 중…');

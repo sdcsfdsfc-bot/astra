@@ -15,6 +15,7 @@ await Promise.all([
   copyFile('web/document-editor.js', target + '/document-editor.js'),
   copyFile('web/document-formats.js', target + '/document-formats.js'),
   copyFile('web/pdf-layout.js', target + '/pdf-layout.js'),
+  copyFile('web/figure-evidence.js', target + '/figure-evidence.js'),
   copyFile('web/layout-editor.js', target + '/layout-editor.js'),
   copyFile('worker/layout.js', target + '/layout-model.js'),
   copyFile('web/pdf-compact.js', target + '/pdf-compact.js'),

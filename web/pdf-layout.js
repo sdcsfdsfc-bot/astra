@@ -1,4 +1,5 @@
 import {layoutLimit, layoutRect} from './layout-model.js';
+import {hasConnectedStraightEdges, inkFigures} from './figure-evidence.js';
 
 const wholePage = {x: 0, y: 0, w: 1, h: 1};
 const right = rect => rect.x + rect.w;
@@ -91,20 +92,29 @@ function inkGroups(viewport, annotations) {
     .map(rect => ({kind: 'ink', body: '', rect: expand(rect, .004)}));
 }
 
-// Look for connected colored strokes on the annotation-free PDF page. Saturated rectangular
-// frames and title bands are page decoration. The original pixels supply the detected chart.
-export function coloredFigures(image) {
+function rasterFigures(image, letters, colored) {
   if (!image) return [];
   const {data, width, height} = image;
   const size = 3, columns = Math.ceil(width / size), rows = Math.ceil(height / size);
   const cells = new Uint8Array(columns * rows);
+  const letterCells = new Uint8Array(cells.length);
+  const padding = colored ? 0 : 1;
+  for (const {rect} of letters) {
+    const x0 = Math.max(0, Math.floor(rect.x * columns) - padding);
+    const x1 = Math.min(columns, Math.ceil(right(rect) * columns) + padding);
+    const y0 = Math.max(0, Math.floor(rect.y * rows) - padding);
+    const y1 = Math.min(rows, Math.ceil(bottom(rect) * rows) + padding);
+    for (let y = y0; y < y1; y++) letterCells.fill(1, y * columns + x0, y * columns + x1);
+  }
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const i = (y * width + x) * 4;
       const hi = Math.max(data[i], data[i + 1], data[i + 2]);
       const lo = Math.min(data[i], data[i + 1], data[i + 2]);
-      if (hi - lo >= 55 && lo <= 176 && data[i + 3] > 180) {
-        cells[Math.floor(y / size) * columns + Math.floor(x / size)] = 1;
+      const at = Math.floor(y / size) * columns + Math.floor(x / size);
+      const visible = colored ? hi - lo >= 55 && lo <= 176 : hi <= 160 && hi - lo < 55;
+      if (visible && !letterCells[at] && data[i + 3] > 180) {
+        cells[at] = 1;
       }
     }
   }
@@ -143,10 +153,18 @@ export function coloredFigures(image) {
       if (inside / queue.length < .15) continue;
     }
     const chart = colors.w > .34 && colors.h > .26;
+    const minimumEdge = Math.max(columns * .055, Math.max(w, h) * .21);
+    // Color can retain a dense chart whose curves cross its axes. A monochrome candidate needs
+    // substantial connected edges in different directions, not just a fraction bar or underline.
+    if (!(colored && chart) && !hasConnectedStraightEdges(queue, columns, minimumEdge)) continue;
     // Leave room for the labels and for an external legend on a large chart.
     const rect = expand(colors, chart ? .102 : .032, chart ? .032 : .018);
     figures.push({kind: 'figure', body: '', rect});
   }
+  return removeContained(figures);
+}
+
+function removeContained(figures) {
   return figures.filter((figure, i) =>
     !figures.some((other, j) => j !== i && area(other.rect) > area(figure.rect)
       && overlap(figure.rect, other.rect) / area(figure.rect) > .88));
@@ -162,12 +180,23 @@ function makeBlock(item) {
 }
 
 export function extractPdfLayout(viewport, items, annotations, raster) {
-  const figures = coloredFigures(raster);
-  const pens = inkGroups(viewport, annotations);
   const text = printedLines(viewport, items);
+  const penFigures = inkFigures(annotations, Math.min(viewport.width, viewport.height)).flatMap(group => {
+    const parts = group.filter(annotation => annotation.rect?.length === 4).map(annotation => onPage(viewport, annotation.rect)).filter(Boolean);
+    return parts.length ? [{kind: 'figure', body: '', rect: expand(parts.reduce(union), .012, .023)}] : [];
+  });
+  const colored = rasterFigures(raster, text, true);
+  const monochrome = rasterFigures(raster, text, false).filter(candidate => !colored.some(figure =>
+    overlap(candidate.rect, figure.rect) / Math.max(area(candidate.rect), area(figure.rect)) > .75));
+  const figures = removeContained([...colored, ...monochrome, ...penFigures]);
+  const pens = inkGroups(viewport, annotations.filter(annotation => {
+    if (annotation.subtype !== 'Ink' || annotation.rect?.length !== 4) return false;
+    const box = onPage(viewport, annotation.rect);
+    return box && !penFigures.some(figure => overlap(figure.rect, box) / area(box) > .995);
+  }));
   const foreground = [...pens];
   for (const line of text) {
-    if (figures.some(figure => overlap(line.rect, figure.rect) / area(line.rect) > .6)) continue;
+    if (figures.some(figure => overlap(line.rect, figure.rect) / area(line.rect) > .91)) continue;
     const covered = foreground.find(block => block.kind === 'ink' && overlap(line.rect, block.rect) / area(line.rect) > .42);
     if (covered) {
       covered.rect = union(covered.rect, line.rect);
@@ -176,7 +205,10 @@ export function extractPdfLayout(viewport, items, annotations, raster) {
     }
   }
   const blocks = [...figures, ...foreground];
-  if (!foreground.length || blocks.length > layoutLimit) return [makeBlock({kind: 'ink', body: '', rect: wholePage})];
+  if (!foreground.length && !text.length && !annotations.some(annotation => annotation.subtype === 'Ink')) {
+    blocks.push({kind: 'ink', body: '', rect: wholePage});
+  }
+  if (!blocks.length || blocks.length > layoutLimit) return [makeBlock({kind: 'ink', body: '', rect: wholePage})];
   return ordered(blocks).map(makeBlock);
 }
 
