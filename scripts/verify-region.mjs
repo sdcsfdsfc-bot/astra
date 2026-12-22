@@ -13,6 +13,7 @@ const PNG_CROP = await readFile(new URL('../web/assets/frobenius.png', import.me
 const JPEG_CROP = Buffer.from([255, 216, 255, 10, 255, 217]);
 const ENV = {
   OPENAI_API_KEY: 'test-token',
+  ASTRA_AI_USER_ID: OWNER,
   SUPABASE_URL: 'https://astra-test.supabase.co',
   SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
 };

@@ -9,6 +9,7 @@ import {chromium} from 'playwright';
 const siteRoot = resolve(fileURLToPath(new URL('../dist/vercel/', import.meta.url)));
 const originalBytes = await readFile(resolve(siteRoot, 'sample/frobenius.png'));
 const account = {id: '10000000-0000-4000-8000-000000000001', email: 'owner@example.test'};
+const otherAccount = {id: '10000000-0000-4000-8000-000000000002', email: 'other@example.test'};
 const share = '20000000-0000-4000-8000-000000000001';
 const typesetShare = '20000000-0000-4000-8000-000000000002';
 const typesetTitle = '폭이 긴 수식과 인라인 수식';
@@ -23,6 +24,8 @@ const textTitle = '복습 순서 요약';
 const privateTitle = '공개 뒤 비공개 메모';
 const searchTerm = '적분천이규칙';
 const routeUrl = route => '/api/astra?' + new URLSearchParams({route});
+const googleCallbackPath = '/api/auth/google/callback';
+const googleLogo = 'https://developers.google.com/static/identity/images/g-logo.png';
 const source = {type: 'image/png', name: '패드 필기.png', url: routeUrl('notes/lecture/file')};
 const draft = {
   id: 'lecture',
@@ -44,7 +47,9 @@ const decoy = {
 let preferDecoy = false;
 let publication = null;
 let snapshot = null;
-const evidence = {requests: [], persisted: [], published: [], regions: []};
+let nextGoogleResult = 'owner';
+const googleHandoffs = new Map();
+const evidence = {requests: [], googleStarts: [], persisted: [], published: [], regions: []};
 const serverErrors = [];
 const mime = {
   '.html': 'text/html; charset=utf-8',
@@ -79,18 +84,32 @@ async function bodyOf(request) {
 }
 
 async function api(request, response, url) {
-  const route = url.searchParams.get('route');
+  const route = url.pathname === googleCallbackPath ? 'auth/google/callback' : url.searchParams.get('route');
   const method = request.method;
-  const owner = String(request.headers.cookie || '').split(/;\s*/).includes('astra-browser-fixture=owner');
+  const cookies = String(request.headers.cookie || '').split(/;\s*/);
+  const owner = cookies.includes('astra-browser-fixture=owner');
+  const other = cookies.includes('astra-browser-fixture=other');
   evidence.requests.push({route, method, owner});
 
-  if (route === 'auth/code' && method === 'POST') {
-    assert.deepEqual(await bodyOf(request), {email: account.email});
-    return send(response, 200, {});
+  if (route === 'auth/google' && method === 'POST') {
+    assert.equal(request.headers['x-astra-google'], 'start');
+    const link = await bodyOf(request);
+    evidence.googleStarts.push(link);
+    const state = String(evidence.googleStarts.length);
+    googleHandoffs.set(state, {link, result: nextGoogleResult});
+    nextGoogleResult = 'owner';
+    return send(response, 200, {url: 'http://' + request.headers.host + googleCallbackPath + '?state=' + state});
   }
-  if (route === 'auth/verify' && method === 'POST') {
-    assert.deepEqual(await bodyOf(request), {email: account.email, code: '246810'});
-    return send(response, 200, {}, {'set-cookie': 'astra-browser-fixture=owner; HttpOnly; SameSite=Lax; Path=/'});
+  if (route === 'auth/google/callback' && method === 'GET') {
+    const state = url.searchParams.get('state');
+    const {link, result} = googleHandoffs.get(state);
+    googleHandoffs.delete(state);
+    const query = new URLSearchParams(link);
+    const signedIn = result === 'owner' || result === 'other';
+    if (!signedIn) query.set('auth', 'google-' + result);
+    const headers = {location: '/' + (query.size ? '?' + query : '')};
+    if (signedIn) headers['set-cookie'] = 'astra-browser-fixture=' + result + '; HttpOnly; SameSite=Lax; Path=/';
+    return send(response, 303, {}, headers);
   }
 
   if (route === 'public/' + typesetShare && method === 'GET') {
@@ -109,6 +128,11 @@ async function api(request, response, url) {
     return send(response, 200, {note: snapshot});
   }
 
+  if (other) {
+    if (route === 'notes' && method === 'GET') return send(response, 200, {account: otherAccount, aiAvailable: false, notes: []});
+    assert.equal(request.headers['x-astra-account'], account.id);
+    return send(response, 409, {error: '로그인 계정이 바뀌었어요.'});
+  }
   if (!owner) return send(response, 401, {code: 'AUTH_REQUIRED'});
   if (route === 'notes' && method === 'GET') {
     return send(response, 200, {account, aiAvailable: true, notes: preferDecoy ? [decoy, draft] : [draft, decoy]});
@@ -170,7 +194,7 @@ async function api(request, response, url) {
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
-    if (url.pathname === '/api/astra') return await api(request, response, url);
+    if (url.pathname === '/api/astra' || url.pathname === googleCallbackPath) return await api(request, response, url);
     const path = resolve(siteRoot, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
     const contentType = mime[extname(path)];
     if (!path.startsWith(siteRoot + sep) || !contentType) {
@@ -195,6 +219,7 @@ async function start() {
 async function browserContext(browser, options, errors, label, cdn = route => route.abort()) {
   const context = await browser.newContext(options);
   await context.route('https://cdn.jsdelivr.net/**', cdn);
+  await context.route(googleLogo, route => route.abort());
   context.setDefaultTimeout(8000);
   context.on('page', opened => opened.on('pageerror', error => errors.push(label + ': ' + error.message)));
   const page = await context.newPage();
@@ -307,12 +332,70 @@ async function saveOwner(page) {
 async function signIn(page, origin) {
   await page.goto(origin);
   const login = page.getByRole('region', {name: '로그인', exact: true});
-  await login.getByLabel('이메일', {exact: true}).fill(account.email);
-  await action(login, '코드 받기').click();
-  await login.getByLabel('이메일 인증 코드').fill('246810');
-  await action(login, '로그인').click();
+  await login.getByText('Google 계정으로 가입하거나 로그인해 주세요.', {exact: true}).waitFor({state: 'visible'});
+  assert.equal(await login.getByRole('textbox').count(), 0);
+  const google = action(login, 'Google로 계속하기');
+  assert.equal(await google.locator('img').getAttribute('src'), googleLogo);
+  await google.click();
   await page.getByRole('heading', {name: noteTitle, exact: true, level: 1}).waitFor({state: 'visible'});
   await page.getByText(account.email, {exact: true}).waitFor({state: 'visible'});
+  assert.deepEqual(evidence.googleStarts.at(-1), {});
+}
+
+async function googleReturn(browser, origin, errors) {
+  const {context, page} = await browserContext(browser, {}, errors, 'Google deep link');
+  const link = {note: draft.id, block: draft.board.sourceBlocks[1].id};
+  const destination = origin + '/?' + new URLSearchParams(link);
+  const login = page.getByRole('region', {name: '로그인', exact: true});
+  try {
+    await page.goto(destination);
+    for (const [result, message] of [
+      ['cancelled', 'Google 로그인이 취소됐어요. 다시 시도할 수 있어요.'],
+      ['error', 'Google 로그인에 실패했어요. 다시 시도해 주세요.'],
+    ]) {
+      nextGoogleResult = result;
+      await action(login, 'Google로 계속하기').click();
+      await login.getByText(message, {exact: true}).waitFor({state: 'visible'});
+      assert.equal(page.url(), destination, 'return marker is removed and private link preserved');
+      assert.deepEqual(evidence.googleStarts.at(-1), link);
+    }
+    await action(login, 'Google로 계속하기').click();
+    const math = page.locator('#view-source').getByLabel('LaTeX 수식');
+    await math.waitFor({state: 'visible'});
+    assert.equal(await math.inputValue(), approvedMath);
+    assert.equal(page.url(), destination);
+  } finally {
+    nextGoogleResult = 'owner';
+    await context.close();
+  }
+}
+
+async function googleReauthentication(page, context) {
+  const login = page.getByRole('region', {name: '로그인', exact: true});
+  const source = page.locator('#view-source');
+  const field = source.getByLabel('내용', {exact: true});
+  const drafted = (await field.inputValue()) + '\n로그인 이후 저장 확인';
+  await context.clearCookies();
+  await field.fill(drafted);
+  await action(page, '저장').click();
+  await login.waitFor({state: 'visible'});
+  const link = page.url();
+  for (const [result, email] of [['other', otherAccount.email], ['owner', account.email]]) {
+    nextGoogleResult = result;
+    const [tab] = await Promise.all([context.waitForEvent('page'), action(login, 'Google로 계속하기').click()]);
+    await tab.getByText(email, {exact: true}).waitFor({state: 'visible'});
+    assert.equal(await tab.evaluate(() => window.opener), null);
+    await tab.close();
+    assert.equal(page.url(), link, 'reauthentication leaves the editing tab in place');
+    assert.equal(await field.inputValue(), drafted);
+    await action(page, '저장').click();
+    if (result === 'other') {
+      await page.getByText('로그인 계정이 바뀌었어요.', {exact: true}).waitFor({state: 'visible'});
+      assert.notEqual(draft.board.sourceBlocks[0].body, drafted);
+    }
+  }
+  await saveOwner(page);
+  assert.equal(draft.board.sourceBlocks[0].body, drafted);
 }
 
 async function checkCropImage(page, rect) {
@@ -499,7 +582,7 @@ async function readPublication(viewer, url) {
   await back.click();
   await viewer.waitForURL(url => url.hash === mathHash);
   assert.equal(await viewer.getByRole('button', {name: '저장', exact: true}).count(), 0);
-  assert.equal(await viewer.locator('[contenteditable]:not([contenteditable="false"]), textarea, #email-login').count(), 0);
+  assert.equal(await viewer.locator('[contenteditable]:not([contenteditable="false"]), textarea, #google-login').count(), 0);
 }
 
 async function waitForOutdatedPublication(dialog) {
@@ -587,6 +670,8 @@ try {
   await assertNoHorizontalOverflow(ownerPage, 'desktop source editor');
   await reloadAndSearch(ownerPage);
   await reloadPrivateLink(ownerPage);
+  await googleReturn(browser, origin, browserErrors);
+  await googleReauthentication(ownerPage, ownerContext);
   const sharedUrl = await publish(ownerPage, origin);
 
   const {context: visitor, page: viewer} = await browserContext(browser, {
@@ -639,7 +724,7 @@ try {
   assert.deepEqual(browserErrors, [], 'browser JavaScript errors');
   assert.deepEqual(serverErrors.map(error => error.message), [], 'fixture server errors');
   assert.ok(evidence.persisted.length >= 2, 'draft round trips reached the fixture server');
-  console.log('Astra browser smoke passed for cropped drafts, deep links, touch layouts, snapshots, author preview, printing and 320/390px typeset math.');
+  console.log('Astra browser smoke passed for Google sign-in, draft recovery, cropped drafts, deep links, touch layouts, snapshots, author preview, printing and 320/390px typeset math.');
 } catch (error) {
   if (browserErrors.length) console.error('Browser errors:', browserErrors);
   if (serverErrors.length) console.error('Mock API errors:', serverErrors.map(error => error.message));

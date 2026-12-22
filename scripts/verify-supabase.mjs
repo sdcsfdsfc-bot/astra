@@ -8,7 +8,7 @@ const env = {SUPABASE_URL: 'https://astra-test.supabase.co', SUPABASE_PUBLISHABL
 const owner = '25a00000-0000-4000-8000-000000000001';
 const other = '25a00000-0000-4000-8000-000000000002';
 const site = 'https://astra.example';
-function call(route, {method = 'GET', body, cookie, account, origin} = {}) {
+function call(route, {method = 'GET', body, cookie, account, origin, settings} = {}) {
   const headers = new Headers();
   if (cookie) headers.set('cookie', cookie);
   if (account) headers.set('x-astra-account', account);
@@ -16,7 +16,7 @@ function call(route, {method = 'GET', body, cookie, account, origin} = {}) {
   if (body) headers.set('content-type','application/json');
   return handle(new Request(site + '/api/astra?' + new URLSearchParams({route}), {
     method, headers, body: body && JSON.stringify(body),
-  }), env);
+  }), {...env, ...settings});
 }
 const session = id => ({
   access_token: id === owner ? 'owner-token' : 'other-token', refresh_token: 'refresh-token',
@@ -112,6 +112,14 @@ test('email OTP, private notes, safe updates, attachments and local sign-out', a
   const initial = await (await call('notes', {cookie: access})).json();
   assert.equal(initial.account.id, owner);
   assert.equal(initial.notes[0].attachment.url, '/sample/frobenius.png');
+  const aiSettings = {OPENAI_API_KEY: 'test-key', ASTRA_AI_USER_ID: owner};
+  assert.equal((await (await call('notes', {cookie: access, settings: aiSettings})).json()).aiAvailable, true);
+  assert.equal((await (await call('notes', {cookie: second, settings: aiSettings})).json()).aiAvailable, false);
+  const transcribe = {method: 'POST', cookie: second, settings: aiSettings};
+  assert.equal((await call('notes/frobenius/transcribe', transcribe)).status, 403);
+  assert.equal((await call('notes/frobenius/transcribe', {
+    method: 'POST', cookie: access, settings: {OPENAI_API_KEY: 'test-key'},
+  })).status, 403);
   const created = await call('notes', {method: 'POST', cookie: access, body: {title: 'PC 노트', subject: '미방'}});
   assert.equal(created.status, 201);
   const draft = await created.json();

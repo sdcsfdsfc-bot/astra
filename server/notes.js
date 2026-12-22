@@ -108,7 +108,6 @@ async function fileRoute(request, config, requestSupabase, owner, row, action) {
 }
 
 async function transcribe(request, env, requestSupabase, row) {
-  if(!env.OPENAI_API_KEY) return failure(503,'사이트의 AI 연결이 필요해요. 지금은 ChatGPT에서 변환 후 붙여넣을 수 있어요.');
   if(!row.attachment_key && row.id!=='frobenius') return failure(400,'필기 이미지를 먼저 올려 주세요.');
   if(row.attachment_key && !row.attachment_type?.startsWith('image/')) return failure(415,'직접 변환은 이미지 원본을 지원해요. PDF는 원하는 페이지를 이미지로 저장해 주세요.');
   const region = await selectedRegion(request);
@@ -123,6 +122,7 @@ async function transcribe(request, env, requestSupabase, row) {
 export async function notesRoute(request, env, config, session, id, action) {
   const owner = session.user.id;
   const account = {id: owner, email: session.user.email};
+  const aiAvailable = Boolean(env.OPENAI_API_KEY && env.ASTRA_AI_USER_ID === owner);
   const requestSupabase = (path, options) => supabase(config, path, {...options, token: session.token});
   const filter = {owner_id: 'eq.' + owner};
   const method = request.method;
@@ -136,7 +136,7 @@ export async function notesRoute(request, env, config, session, id, action) {
       });
       rows = await db(requestSupabase, TABLE, query);
     }
-    return streamJson(ownerNoteList(rows.map(present), Boolean(env.OPENAI_API_KEY), account));
+    return streamJson(ownerNoteList(rows.map(present), aiAvailable, account));
   }
   if (!id && method === 'POST') {
     const input = await request.json();
@@ -154,7 +154,10 @@ export async function notesRoute(request, env, config, session, id, action) {
   const [row] = await db(requestSupabase, TABLE, noteFilter);
   if (!row) return failure(404, '노트를 찾을 수 없어요.');
   if (action === 'file' || action === 'upload') return fileRoute(request, config, requestSupabase, owner, row, action);
-  if (action === 'transcribe' && method === 'POST') return transcribe(request, env, requestSupabase, row);
+  if (action === 'transcribe' && method === 'POST') {
+    if (!aiAvailable) return failure(403, '이 계정에서는 사이트의 AI 전사를 사용할 수 없어요.');
+    return transcribe(request, env, requestSupabase, row);
+  }
   if (action) return failure(405, '지원하지 않는 요청이에요.');
   if (method === 'GET') return json(present(row));
   if (method !== 'PATCH') return failure(405, '지원하지 않는 요청이에요.');

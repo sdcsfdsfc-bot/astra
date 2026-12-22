@@ -20,9 +20,18 @@ const icon = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" 
 const $ = id=>document.getElementById(id);
 document.querySelectorAll('[data-icon]').forEach(el=>{el.innerHTML=icon(el.dataset.icon);});
 const useSupabase=typeof ASTRA_SUPABASE!=='undefined' && ASTRA_SUPABASE;
-const loginForm=$('email-login'), loginEmail=$('signin-email'), loginCode=$('signin-code');
-let waitingForCode=false;
-if(useSupabase){$('external-login').hidden=true;loginForm.hidden=false;}
+const googleLogin=$('google-login');
+const loginLocation=new URL(location.href);
+const loginResults=new Map([
+  ['google-cancelled','Google 로그인이 취소됐어요. 다시 시도할 수 있어요.'],
+  ['google-error','Google 로그인에 실패했어요. 다시 시도해 주세요.'],
+]);
+let loginResult=useSupabase?loginResults.get(loginLocation.searchParams.get('auth')):'';
+if(useSupabase){$('external-login').hidden=true;googleLogin.hidden=false;}
+if(loginResult){
+  loginLocation.searchParams.delete('auth');
+  history.replaceState(null,'',loginLocation);
+}
 
 const state={notes:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null,account:null};
 const W=750,H=475,brush='#21614f';
@@ -70,12 +79,11 @@ async function api(path,opts) {
   const response=await fetch(url,{...opts,headers,redirect:'manual'});
   const data=await response.json().catch(()=>null);
   if(response.type==='opaqueredirect' || response.status===401 || data?.code==='AUTH_REQUIRED'){
-    const message=state.dirty
-      ?(useSupabase?'같은 이메일로 다시 로그인한 뒤 저장해 주세요.':'새 탭에서 같은 이메일로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.')
-      :'계속하려면 이메일로 로그인해 주세요.';
+    const message=loginResult||(useSupabase
+      ?(state.current?'새 탭에서 같은 Google 계정으로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.':'Google 계정으로 가입하거나 로그인해 주세요.')
+      :(state.dirty?'새 탭에서 같은 이메일로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.':'계속하려면 이메일로 로그인해 주세요.'));
     $('login-required').hidden=false;
     $('login-message').textContent=message;
-    if(useSupabase && state.account?.email && !waitingForCode)loginEmail.value=state.account.email;
     const error=new Error(message);
     error.loginRequired=true;
     throw error;
@@ -91,40 +99,35 @@ async function api(path,opts) {
 }
 function jsonRequest(method,body){return {method,headers:{'content-type':'application/json'},body:JSON.stringify(body)};}
 
-function loginStep(next){
-  waitingForCode=next;
-  loginEmail.readOnly=next;
-  loginCode.value='';loginCode.required=next;
-  $('signin-code-field').hidden=!next;
-  $('signin-reset').hidden=!next;
-  $('signin-submit').textContent=next?'로그인':'코드 받기';
-}
-
-loginForm.addEventListener('submit',async event=>{
-  event.preventDefault();
-  const submit=$('signin-submit'), status=$('signin-status');
-  submit.disabled=true;$('signin-reset').disabled=true;status.textContent='';
-  const email=loginEmail.value.trim();
+googleLogin.addEventListener('click',async()=>{
+  const loginMessage=$('login-message');
+  const loginTab=state.current?window.open('about:blank','_blank'):null;
+  if(state.current&&!loginTab){
+    loginMessage.textContent='팝업을 허용하고 다시 시도해 주세요. 편집 내용은 이 탭에 있어요.';
+    return;
+  }
+  if(loginTab)loginTab.opener=null;
+  googleLogin.disabled=true;
+  loginResult='';
   try{
-    if(!waitingForCode){
-      await api('/api/auth/code',jsonRequest('POST',{email}));
+    const {searchParams}=new URL(location.href);
+    const note=searchParams.get('note'),block=searchParams.get('block');
+    const request=jsonRequest('POST',note?(block?{note,block}:{note}):{});
+    request.headers['x-astra-google']='start';
+    const {url}=await api('/api/auth/google',request);
+    const target=new URL(url);
+    if(target.protocol!=='https:'&&target.origin!==location.origin)throw new Error('Google 로그인 주소를 열 수 없어요.');
+    if(loginTab){
+      if(loginTab.closed)throw new Error('로그인 탭이 닫혔어요. 다시 시도해 주세요.');
+      loginTab.location.replace(target.href);
+      loginMessage.textContent='새 탭에서 같은 Google 계정으로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.';
       $('login-required').hidden=false;
-      loginStep(true);
-      status.textContent='등록된 이메일로 코드를 보냈어요.';
-      loginCode.focus();
-      return;
-    }
-    await api('/api/auth/verify',jsonRequest('POST',{email,code:loginCode.value.trim()}));
-    loginStep(false);
-    if(state.current)notify('로그인했어요. 이 탭의 편집 내용을 계속 저장할 수 있어요.');
-    else await loadNotes();
-  }catch(error){
+    }else location.assign(target.href);
+  }catch{
+    loginTab?.close();
     $('login-required').hidden=false;
-    status.textContent=error.message;
-  }finally{submit.disabled=false;$('signin-reset').disabled=false;}
-});
-$('signin-reset').addEventListener('click',()=>{
-  loginStep(false);$('signin-status').textContent='';loginEmail.focus();
+    loginMessage.textContent='Google 로그인을 시작할 수 없어요. 다시 시도해 주세요.';
+  }finally{googleLogin.disabled=false;}
 });
 
 const clone=(value)=>JSON.parse(JSON.stringify(value));
@@ -813,6 +816,7 @@ async function loadNotes(){
     const next=requested||state.notes[0];
     if(next)selectNote(next.id,requested&&locationParams.get('block'));
     else{$('loading').textContent='표시할 노트가 없어요.';}
+    if(loginResult)notify(loginResult);
   }catch(error){
     if(error.loginRequired)$('loading').hidden=true;
     else $('loading').textContent=error.message;

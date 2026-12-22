@@ -21,7 +21,7 @@ export function streamJson(fragments) {
 export const failure = (status, error) => json({error}, status);
 export const authRequired = () => json({
   code: 'AUTH_REQUIRED',
-  error: '이메일로 로그인해 주세요.',
+  error: '로그인해 주세요.',
 }, 401);
 
 export function supabaseConfig(env) {
@@ -46,14 +46,14 @@ export async function supabase(config, path, {token, method = 'GET', value, head
   });
 }
 
-function readCookie(request, name) {
+export function readCookie(request, name) {
   const prefix = name + '=';
   const cookie = (request.headers.get('cookie') || '').split(';').map(value => value.trim())
     .find(value => value.startsWith(prefix))?.slice(prefix.length);
   return cookie && /^[A-Za-z0-9._~-]{1,3500}$/.test(cookie) ? cookie : null;
 }
 
-function setCookie(response, name, value, seconds) {
+export function setCookie(response, name, value, seconds) {
   response.headers.append('set-cookie', name + '=' + value
     + '; Path=/; Max-Age=' + seconds + '; HttpOnly; Secure; SameSite=Lax');
 }

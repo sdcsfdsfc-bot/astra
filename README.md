@@ -1,6 +1,6 @@
 # Astra · 필기실
 
-손필기 원본과 풀이 보드를 나란히 보고, 과목별로 노트를 편집하는 웹사이트입니다. PC와 iPad에서 같은 이메일로 로그인하면 노트와 첨부를 이어서 볼 수 있습니다.
+손필기 원본과 풀이 보드를 나란히 보고, 과목별로 노트를 편집하는 웹사이트입니다. Vercel 배포에서는 PC와 iPad에서 같은 Google 계정으로 로그인하면 노트와 첨부를 이어서 볼 수 있습니다.
 
 ## 필기 정리와 공유
 
@@ -16,14 +16,11 @@
 ### 1. Supabase 프로젝트 만들기
 
 1. [Supabase Dashboard](https://supabase.com/dashboard)에서 기존 계정으로 로그인하고 **New project**로 Astra 전용 프로젝트를 만듭니다.
-2. **SQL Editor → New query**에서 [0001 노트와 파일](supabase/migrations/0001_astra.sql), [0002 읽기 링크](supabase/migrations/0002_astra_publications.sql), [0003 원본 연결](supabase/migrations/0003_astra_source_blocks.sql)을 번호 순서대로 각각 실행합니다. 0001이 적용된 프로젝트는 0002와 0003을 실행합니다.
-3. **Authentication → Sign In / Providers**에서 Email을 켜고 **Allow new users to sign up**을 끕니다. **Authentication → Users → Add user → Create new user**에서 본인 이메일의 사용자를 생성합니다. 암호 입력란이 있으면 임의의 강한 암호를 쓰고, **Auto Confirm User** 옵션이 있다면 본인 주소에 체크합니다. Astra 화면에서는 이메일 코드로 로그인합니다.
-4. **Authentication → Email Templates → Magic Link**의 HTML에 `{{ .Token }}`을 넣고 저장합니다. Astra 화면은 메일에 들어 있는 숫자 코드를 받습니다. 예를 들어 `<p>Astra 로그인 코드 {{ .Token }}</p>`를 사용합니다.
-5. 기본 메일 발송은 Supabase 조직에 등록된 이메일로만 테스트할 수 있습니다. 개인 사용 중에도 대상이나 발송 한도가 부족하면 [SMTP 설정](https://supabase.com/docs/guides/auth/auth-smtp)을 연결합니다.
+2. **SQL Editor → New query**에서 [0001 노트와 파일](supabase/migrations/0001_astra.sql), [0002 읽기 링크](supabase/migrations/0002_astra_publications.sql), [0003 원본 연결](supabase/migrations/0003_astra_source_blocks.sql)을 번호 순서대로 실행합니다. 기존 프로젝트는 아직 적용하지 않은 파일부터 실행합니다.
 
 ### 2. Vercel에서 GitHub 연결하기
 
-1. [Vercel](https://vercel.com/new)에서 **Add New → Project → Import Git Repository**를 열고 `sdcsfdsfc-bot/astra`를 선택합니다.
+1. [Vercel](https://vercel.com/new)에서 **Add New → Project → Import Git Repository**를 열고 `sdcsfdsfc-bot/astra`를 선택합니다. 목록에 없으면 GitHub 연결에서 Astra 저장소 접근을 허용합니다.
 2. 루트는 저장소 최상단, Framework Preset은 **Other**를 선택합니다. `vercel.json`에 빌드 명령 `npm run build:vercel`과 출력 폴더 `dist/vercel`이 들어 있습니다.
 3. **Environment Variables**에서 아래 값을 설정하고 **Deploy**합니다. Supabase의 프로젝트 연결 화면에서 프로젝트 URL과 Publishable key를 복사합니다. 기존 프로젝트에 값을 추가했다면 재배포합니다.
 
@@ -31,11 +28,40 @@
    | --- | --- |
    | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
    | `SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_`로 시작하는 프로젝트 키 |
-   | `OPENAI_API_KEY` | 사이트에서 원클릭 AI 전사를 쓸 경우에만 입력 |
 
-4. Vercel 주소를 열고 이메일로 받은 코드를 입력합니다. PC에서 노트를 저장한 뒤 iPad에서 같은 계정으로 열어 제목과 본문이 보이는지 확인합니다.
+4. 배포가 완료되면 **Project → Settings → Domains**에서 운영 주소를 확인합니다. 이후 GitHub `main` 변경 사항은 연결된 Vercel에서 자동 배포합니다.
 
-노트와 첨부는 계정마다 분리됩니다. 기존 Cloudflare나 ChatGPT Sites에 저장한 노트와 첨부는 별도로 이전해야 합니다.
+### 3. Google 로그인 연결하기
+
+1. [Google Auth Platform](https://console.cloud.google.com/auth/overview)에서 프로젝트를 선택하거나 새로 만듭니다. **Get started**를 눌러 앱 이름 `Astra`, 지원 이메일, 연락처 이메일을 입력하고 **External**로 설정합니다.
+2. **Data Access**에서 기본 로그인 범위인 `openid`, `userinfo.email`, `userinfo.profile`을 사용합니다.
+3. **Clients → Create client → Web application**에서 아래 주소를 입력하고 **Create**를 누릅니다. Google로 돌아오는 주소는 Supabase **Authentication → Sign In / Providers → Google**에 표시된 **Callback URL**을 복사합니다.
+
+   | Google 설정 | 값 |
+   | --- | --- |
+   | Authorized JavaScript origins | `https://<Astra 운영 도메인>` |
+   | Authorized redirect URIs | `https://<project-ref>.supabase.co/auth/v1/callback` |
+
+4. Supabase **Authentication → Sign In / Providers**에서 **Allow new users to sign up**과 **Google**을 켭니다. Google에서 발급한 **Client ID**와 **Client Secret**을 Google 제공자 설정에 붙여넣고 저장합니다. Google만 제공하려면 **Email**을 끕니다.
+5. Supabase **Authentication → URL Configuration**을 열어 아래 값을 저장합니다. 두 주소는 실제 Vercel 운영 도메인으로 입력합니다.
+
+   | Supabase 설정 | 값 |
+   | --- | --- |
+   | Site URL | `https://<Astra 운영 도메인>` |
+   | Redirect URLs → Add URL | `https://<Astra 운영 도메인>/api/auth/google/callback` |
+
+6. Google Auth Platform **Audience**에서 **Publish app**을 눌러 공개합니다. 처음 온 사용자는 Astra의 **Google로 계속하기**에서 Google 계정을 선택하면 가입과 로그인이 함께 진행됩니다.
+
+[Google 제공자 설정](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Supabase 리디렉션 주소](https://supabase.com/docs/guides/auth/redirect-urls) · [Google 앱 공개 설정](https://support.google.com/cloud/answer/15549945)
+
+### 4. 운영 사이트에서 확인하기
+
+1. PC에서 운영 주소를 연 뒤 **Google로 계속하기**로 로그인하고 노트 하나를 저장합니다. Supabase **Authentication → Users**에 계정이 생성됐는지 확인합니다.
+2. iPad의 브라우저에서 같은 운영 주소와 Google 계정으로 로그인해 노트와 첨부를 확인합니다. 다른 Google 계정으로는 본인 계정의 비공개 노트만 보입니다. 발행한 읽기 링크는 로그아웃한 브라우저에서도 열립니다.
+
+사이트 내 유료 AI 전사를 운영자 계정에 켜려면 Vercel 환경 변수에 `OPENAI_API_KEY`와 `ASTRA_AI_USER_ID`를 추가한 뒤 재배포합니다. 사용자 ID는 Supabase **Authentication → Users**에서 운영자 행의 UUID를 복사합니다. 일반 계정도 필기 원본을 올리고 노트를 편집할 수 있습니다.
+
+기존 Cloudflare나 ChatGPT Sites에 저장한 노트와 첨부는 별도로 이전해야 합니다.
 
 ## Cloudflare 환경
 
