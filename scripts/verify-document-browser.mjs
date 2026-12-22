@@ -100,6 +100,7 @@ try {
   });
   const page = await context.newPage();
   page.on('pageerror', error => errors.push(error.message));
+  page.on('dialog', confirmation => confirmation.accept());
   const origin = 'http://127.0.0.1:' + server.address().port;
   await page.goto(origin);
   await page.getByRole('button', {name: '문서 전사', exact: true}).click();
@@ -111,18 +112,22 @@ try {
   assert.equal(await field.inputValue(), 'CALCULUS NOTES\nLecture transcript');
   assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'iPad layout stays in the viewport');
 
-  page.once('dialog', async confirmation => confirmation.accept());
   await dialog.getByRole('button', {name: '인쇄 글자 OCR'}).click();
   await waitStatus('인쇄 글자를 읽었어요.', 35_000);
   assert.match(await field.inputValue(), /CALCULUS NOTES/i);
 
-  page.once('dialog', async confirmation => confirmation.accept());
-  const xml = '<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15"><Page><TextRegion id="t1"><TextLine><TextEquiv><Unicode>PAGE로 고친 글자</Unicode></TextEquiv></TextLine></TextRegion></Page></PcGts>';
+  const xml = '<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15"><Page imageWidth="500" imageHeight="650"><TextRegion id="t1"><TextLine><Coords points="30,90 320,90 320,130 30,130"/><TextEquiv><Unicode>PAGE로 고친 글자</Unicode></TextEquiv></TextLine></TextRegion></Page></PcGts>';
   await dialog.getByLabel('PAGE XML 가져오기').setInputFiles({name: 'page.xml', mimeType: 'application/xml', buffer: Buffer.from(xml)});
   await waitStatus('eScriptorium에서 전사한 줄을 읽었어요.');
+  const canvas = dialog.locator('[data-doc=canvas]');
+  const area = await canvas.boundingBox();
+  await canvas.click({position: {x: area.width * .25, y: area.height * .17}});
+  assert.equal(await field.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), 'PAGE로 고친 글자');
+  await dialog.locator('[data-doc=line-overlay]').waitFor();
   await dialog.getByRole('button', {name: '이 쪽 저장'}).click();
   await waitStatus('1쪽 전사를 노트에 저장했어요.');
   assert.equal(note.board.sourceBlocks[0].body, 'PAGE로 고친 글자');
+  assert.equal(note.board.sourceBlocks[0].documentLines[0].text, 'PAGE로 고친 글자');
 
   await dialog.getByRole('button', {name: '다음 쪽'}).click();
   await dialog.getByRole('button', {name: 'PDF 텍스트 읽기'}).click();
@@ -138,6 +143,15 @@ try {
   await waitStatus('2쪽 전사를 노트에 저장했어요.');
   assert.deepEqual(note.board.sourceBlocks.map(block => [block.page, block.body]), [[1, 'PAGE로 고친 글자'], [2, '수식 $y=x^2$']]);
   assert.ok(visionBytes > 0);
+  await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
+  await dialog.getByRole('button', {name: '범위 변환'}).click();
+  await waitStatus('기존 초안 2쪽 유지');
+  const [exported] = await Promise.all([
+    page.waitForEvent('download'),
+    dialog.getByRole('button', {name: '문서 Markdown 저장'}).click(),
+  ]);
+  const markdown = await readFile(await exported.path(), 'utf8');
+  assert.match(markdown, /^## 1쪽\n\nPAGE로 고친 글자\n\n## 2쪽\n\n수식 \$y=x\^2\$/);
   await dialog.getByRole('button', {name: '닫기', exact: true}).click();
   await page.reload();
   await page.getByRole('tab', {name: '읽기'}).click();

@@ -134,6 +134,7 @@ dialog textarea{resize:vertical}dialog p{font-size:.92rem;color:#4f6257;margin-b
 .doc-canvas-frame canvas{display:block;width:100%;height:auto}
 .doc-canvas-frame canvas.is-picking{cursor:crosshair;touch-action:manipulation}
 .doc-crop{position:absolute;pointer-events:none;border:2px solid #237e5d;background:#2bb18128}
+.doc-line-marker{border-color:#9c6218;background:#ffc85d50}
 .doc-save-state{color:#21614f}
 .doc-recognition{padding-bottom:3px}
 .doc-recognition .doc-import{position:relative;cursor:pointer;display:inline-flex;align-items:center;margin:0}

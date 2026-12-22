@@ -176,16 +176,18 @@ async function openDocumentEditor(initialPage=1){
     const {openDocument} = await import('/document-editor.js');
     if (state.current !== note || state.account?.id !== account) return;
     const savedPages = new Map();
+    const savedLines = new Map();
     for (const block of blockList(note).filter(block => block.documentPage === true && block.page)) {
       savedPages.set(block.page, [savedPages.get(block.page), block.body].filter(Boolean).join('\n\n'));
+      if (Array.isArray(block.documentLines)) savedLines.set(block.page, block.documentLines);
     }
     await openDocument({
-      dialog: $('document-dialog'), attachment, title: note.title, initialPage, savedPages, canRecognize: state.ai,
+      dialog: $('document-dialog'), attachment, title: note.title, initialPage, savedPages, savedLines, canRecognize: state.ai,
       requestRecognition: (image, signal) => api(endpoint(note.id)+'/transcribe', {
         method: 'POST', headers: {'content-type': image.type, 'x-astra-region-kind': 'page'},
         body: image, signal,
       }),
-      async apply(page,bodies) {
+      async apply(page,bodies,lines) {
         if (state.current !== note || state.account?.id !== account || note.attachment?.url !== attachment.url) {
           throw new Error('원본이나 계정이 바뀌었어요. 문서를 다시 열어 주세요.');
         }
@@ -197,6 +199,7 @@ async function openDocumentEditor(initialPage=1){
         const entries = bodies.map((body, index) => ({
           id: matches[index]?.id || crypto.randomUUID(), type: 'text', page, rect: null, documentPage: true,
           title: bodies.length > 1 ? page + '쪽 전사 · ' + (index + 1) : page + '쪽 전사', body,
+          ...(!index && lines.length ? {documentLines: lines} : {}),
         }));
         retained.splice(position < 0 ? retained.length : position, 0, ...entries);
         if (retained.length > 100 || JSON.stringify({...note.board, sourceBlocks: retained}).length > 750000) {

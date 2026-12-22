@@ -1,4 +1,4 @@
-import {pageSections, readPageXml, textFromPdf} from './document-formats.js';
+import {lineRect, pageSections, readPageXml, textFromPdf} from './document-formats.js';
 
 const pdfType = 'application/pdf';
 const fullPage = {x: 0, y: 0, w: 1, h: 1};
@@ -22,7 +22,7 @@ async function imageFromCanvas(source, region) {
   context.fillStyle = '#fff';
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(source, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
-  return encodeCanvas(canvas);
+  return {image: await encodeCanvas(canvas), width: canvas.width, height: canvas.height};
 }
 
 function saveMarkdown(title, label, body) {
@@ -34,10 +34,11 @@ function saveMarkdown(title, label, body) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-export async function openDocument({dialog, attachment, title, initialPage, savedPages, canRecognize, requestRecognition, apply}) {
+export async function openDocument({dialog, attachment, title, initialPage, savedPages, savedLines, canRecognize, requestRecognition, apply}) {
   if (dialog.open) return;
   const field = id => dialog.querySelector('[data-doc="' + id + '"]');
   const headings = field('title'), canvas = field('canvas'), overlay = field('overlay'), pick = field('pick');
+  const highlight = field('line-overlay');
   const number = field('page'), editor = field('editor'), preview = field('preview-output');
   const status = field('status'), savedStatus = field('saved');
   const close = field('close'), xml = field('xml'), renderButton = field('preview');
@@ -47,6 +48,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   const range = field('range'), firstPage = field('first'), lastPage = field('last'), method = field('method');
   const convertRange = field('convert'), stop = field('stop'), exportAll = field('export-all');
   const regions = new Map(), drafts = new Map(savedPages);
+  const references = new Map(savedLines);
   const scope = new AbortController();
   const {signal} = scope;
   const pdf = attachment.type === pdfType;
@@ -92,16 +94,43 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     field('count').textContent = count ? '/ ' + count + '쪽' : '';
   };
 
+  function positionOverlay(control, rect) {
+    control.hidden = !rect;
+    if (!rect) return;
+    Object.assign(control.style, {
+      left: rect.x * 100 + '%', top: rect.y * 100 + '%',
+      width: rect.w * 100 + '%', height: rect.h * 100 + '%',
+    });
+  }
+
   function placeRegion() {
     const region = regions.get(page);
-    overlay.hidden = !region;
+    positionOverlay(overlay, region);
     pick.setAttribute('aria-pressed', String(Boolean(region)));
     pick.textContent = region ? '쪽 전체로' : '구역 선택';
-    if (!region) return;
-    Object.assign(overlay.style, {
-      left: region.x * 100 + '%', top: region.y * 100 + '%',
-      width: region.w * 100 + '%', height: region.h * 100 + '%',
+  }
+
+  function matchingLines() {
+    let start = 0;
+    const text = currentText();
+    return (references.get(page) || []).flatMap(({text: line, rect}) => {
+      const at = text.indexOf(line, start);
+      if (at < 0) return [];
+      start = at + line.length;
+      return [{start: at, end: start, rect}];
     });
+  }
+
+  function highlightSelection() {
+    if (picking) return;
+    const line = matchingLines().find(({start, end}) => start <= editor.selectionStart && editor.selectionStart < end);
+    positionOverlay(highlight, line?.rect);
+    if (line) {
+      const paper = canvas.closest('.doc-paper');
+      const visible = paper.getBoundingClientRect();
+      const marker = highlight.getBoundingClientRect();
+      if (marker.top < visible.top || marker.bottom > visible.bottom) paper.scrollTop += marker.top - visible.top - 24;
+    }
   }
 
   function stopPicking() {
@@ -153,6 +182,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
     page = target;
     editor.value = currentText();
+    positionOverlay(highlight, null);
     field('guide').textContent = canRecognize
       ? '인쇄 글자는 이 브라우저에서 처리해요. 손글씨·수식 인식은 선택한 쪽이나 구역을 연결된 AI에 전송해요.'
       : '인쇄 글자는 이 브라우저에서 읽어요. 손글씨는 AI 모델을 연결하거나 eScriptorium의 PAGE XML을 가져올 수 있어요.';
@@ -169,22 +199,24 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     if (!preview.hidden) usePreview(true);
   }
 
-  function replaceText(value, label) {
+  function replaceText(value, label, lines = []) {
     if (currentText().trim() && value !== currentText() && !window.confirm('이 쪽의 현재 편집 내용을 새 초안으로 바꿀까요?')) return;
     setText(value);
+    references.set(page, lines);
     usePreview(false);
     setMessage(label);
   }
 
-  function applyRecognition(value, crop, message) {
+  function applyRecognition(value, crop, message, lines = []) {
     if (crop && currentText().trim()) {
       const position = editor.selectionEnd;
       const before = currentText().slice(0, position), after = currentText().slice(position);
       setText([before.trimEnd(), value, after.trimStart()].filter(Boolean).join('\n\n'));
+      references.set(page, lines);
       usePreview(false);
       setMessage('선택한 구역의 전사를 커서 위치에 추가했어요.');
     } else {
-      replaceText(value, message);
+      replaceText(value, message, lines);
     }
   }
 
@@ -199,6 +231,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   usePreview(false);
   setMessage('원본을 여는 중…');
   overlay.hidden = true;
+  highlight.hidden = true;
   dialog.showModal();
   refresh();
   listen(close, 'click', () => { if (mayClose()) dialog.close(); });
@@ -217,8 +250,11 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   listen(number, 'keydown', event => { if (event.key === 'Enter') number.blur(); });
   listen(editor, 'input', () => {
     drafts.set(page, editor.value);
+    highlightSelection();
     refresh();
   });
+  listen(editor, 'click', highlightSelection);
+  listen(editor, 'keyup', highlightSelection);
   listen(renderButton, 'click', () => usePreview(preview.hidden));
   listen(warning, 'click', () => {
     usePreview(false);
@@ -243,14 +279,27 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       return;
     }
     picking = true;
+    positionOverlay(highlight, null);
     canvas.classList.add('is-picking');
     pick.setAttribute('aria-pressed', 'true');
     setMessage('원본에서 구역의 첫 모서리와 맞은편 모서리를 누르세요.');
   });
   listen(canvas, 'click', event => {
-    if (!picking || busy) return;
+    if (busy) return;
     const rect = canvas.getBoundingClientRect();
     const point = {x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height};
+    if (!picking) {
+      const hit = matchingLines().find(({rect}) => point.x >= rect.x && point.x <= rect.x + rect.w
+        && point.y >= rect.y && point.y <= rect.y + rect.h);
+      if (hit) {
+        usePreview(false);
+        editor.focus();
+        editor.setSelectionRange(hit.start, hit.end);
+        positionOverlay(highlight, hit.rect);
+        setMessage('');
+      }
+      return;
+    }
     if (!first) {
       first = point;
       setMessage('맞은편 모서리를 누르세요.');
@@ -289,25 +338,30 @@ export async function openDocument({dialog, attachment, title, initialPage, save
         },
       });
     }
-    if (signal.aborted) { void ocr.terminate(); return ''; }
-    const image = await imageFromCanvas(canvas, crop || fullPage);
-    const {data} = await ocr.recognize(image);
-    return signal.aborted ? '' : data.text.trim();
+    if (signal.aborted) { void ocr.terminate(); return {body: '', lines: []}; }
+    const {image, width, height} = await imageFromCanvas(canvas, crop || fullPage);
+    const {data} = await ocr.recognize(image, {}, {blocks: true});
+    const lines = (data.blocks || []).flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines)).flatMap(line => {
+      const {x0, y0, x1, y1} = line.bbox;
+      const rect = lineRect(x0, y0, x1, y1, width, height, crop);
+      return rect && line.text.trim() ? [{text: line.text.trim(), rect}] : [];
+    });
+    return {body: data.text.trim(), lines};
   }
 
   async function readHandwriting(crop) {
     setMessage('원본의 글자와 수식을 읽는 중…');
-    const image = await imageFromCanvas(canvas, crop || fullPage);
+    const {image} = await imageFromCanvas(canvas, crop || fullPage);
     const {body} = await requestRecognition(image, signal);
     return body.replace(/^\x60{3}(?:markdown|md)?[ \t]*\r?\n/i, '').replace(/\r?\n\x60{3}\s*$/, '');
   }
 
   listen(printed, 'click', () => work(async () => {
     const crop = regions.get(page);
-    const text = await readPrinted(crop);
+    const {body, lines} = await readPrinted(crop);
     if (signal.aborted) return;
-    if (!text) throw new Error('읽을 수 있는 인쇄 글자를 찾지 못했어요.');
-    applyRecognition(text, crop, '인쇄 글자를 읽었어요. 원본과 대조해 주세요.');
+    if (!body) throw new Error('읽을 수 있는 인쇄 글자를 찾지 못했어요.');
+    applyRecognition(body, crop, '인쇄 글자를 읽었어요. 원본과 대조해 주세요.', lines);
   }));
   listen(recognize, 'click', () => work(async () => {
     const crop = regions.get(page);
@@ -339,10 +393,11 @@ export async function openDocument({dialog, attachment, title, initialPage, save
           await showPage(index);
           if (signal.aborted) break;
           setMessage(index + '쪽을 읽는 중… (마지막 ' + until + '쪽)');
-          const text = selected === 'vision' ? await readHandwriting()
-            : selected === 'printed' ? await readPrinted() : textFromPdf((await pdfPage.getTextContent()).items);
-          if (!signal.aborted && text.trim()) {
-            setText(text);
+          const {body, lines} = selected === 'vision' ? {body: await readHandwriting(), lines: []}
+            : selected === 'printed' ? await readPrinted() : {body: textFromPdf((await pdfPage.getTextContent()).items), lines: []};
+          if (!signal.aborted && body.trim()) {
+            setText(body);
+            references.set(page, lines);
             converted++;
           } else if (!signal.aborted) unread.push(index);
         } catch {
@@ -363,12 +418,14 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     xml.value = '';
     if (!file) return;
     if (file.size > 1_000_000) throw new Error('1 MB 이하의 PAGE XML 파일을 선택해 주세요.');
-    replaceText(readPageXml(await file.text()), 'eScriptorium에서 전사한 줄을 읽었어요.');
+    const {body, references: lines} = readPageXml(await file.text());
+    replaceText(body, 'eScriptorium에서 전사한 줄을 읽었어요.', lines);
   }));
   listen(confirm, 'click', () => work(async () => {
     const body = currentText().trim();
     if (!body) throw new Error('저장할 글을 입력해 주세요.');
-    await apply(page, pageSections(body));
+    const lines = (references.get(page) || []).filter(({text}) => text.length <= 1000 && body.includes(text)).slice(0, 240);
+    await apply(page, pageSections(body), lines);
     if (signal.aborted) return;
     drafts.set(page, body);
     savedPages.set(page, body);

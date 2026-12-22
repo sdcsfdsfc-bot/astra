@@ -39,11 +39,36 @@ export function readPageXml(text) {
   const regions = find(doc, 'TextRegion');
   const ordered = new Map(regions.map(region => [region.getAttribute('id'), region]));
   const reading = indexed.map(ref => ordered.get(ref.getAttribute('regionRef'))).filter(Boolean);
-  const body = [...new Set([...reading, ...regions])]
-    .map(region => find(region, 'TextLine').map(content).filter(Boolean).join('\n') || content(region))
-    .filter(Boolean).join('\n\n');
+  const page = find(doc, 'Page')[0];
+  const width = Number(page.getAttribute('imageWidth')), height = Number(page.getAttribute('imageHeight'));
+  const references = [];
+  function textRegion(region) {
+    const lines = [];
+    for (const line of find(region, 'TextLine')) {
+      const text = content(line);
+      if (!text) continue;
+      lines.push(text);
+      const coords = [...line.children].find(child => child.localName === 'Coords')?.getAttribute('points');
+      if (!coords || !width || !height) continue;
+      const points = coords.trim().split(/\s+/).map(point => point.split(',').map(Number));
+      const x = points.map(point => point[0]), y = points.map(point => point[1]);
+      const rect = lineRect(Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y), width, height);
+      if (rect) references.push({text, rect});
+    }
+    return lines.join('\n') || content(region);
+  }
+  const body = [...new Set([...reading, ...regions])].map(textRegion).filter(Boolean).join('\n\n');
   if (!body) throw new Error('PAGE XML 안에 저장한 전사 내용이 없어요.');
-  return body;
+  return {body, references};
+}
+
+export function lineRect(x1, y1, x2, y2, width, height, region = {x: 0, y: 0, w: 1, h: 1}) {
+  if (![x1, y1, x2, y2, width, height].every(Number.isFinite)
+      || x1 < 0 || y1 < 0 || x2 <= x1 || y2 <= y1 || x2 > width || y2 > height) return null;
+  return {
+    x: region.x + region.w * x1 / width, y: region.y + region.h * y1 / height,
+    w: region.w * (x2 - x1) / width, h: region.h * (y2 - y1) / height,
+  };
 }
 
 export function pageSections(text) {
