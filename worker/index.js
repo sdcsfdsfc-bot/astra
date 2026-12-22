@@ -137,14 +137,14 @@ async function api(request,env,url,owner) {
 
 export default {async fetch(request,env,ctx) {
   try {
-    const ownerEmail=shortText(env.PILGISIL_OWNER_EMAIL,254).toLowerCase();
-    if(!ownerEmail) return fault(503,'Cloudflare에서 필기실 소유자와 Access를 설정해 주세요.');
     if(!ctx?.access) return fault(403,'Cloudflare Access로 로그인해 주세요.');
     const identity=await ctx.access.getIdentity();
     const email=shortText(identity?.email,254).toLowerCase();
-    if(!email || email!==ownerEmail) return fault(403,'이 필기실에 접근할 수 없는 계정이에요.');
+    const userId=shortText(identity?.user_uuid,128);
+    const userKey=email || (userId ? 'access:'+userId : '');
+    if(!userKey) return fault(403,'Cloudflare Access에서 사용자 정보를 확인할 수 없어요.');
     const url=new URL(request.url);
-    if(url.pathname.startsWith('/api/')) return await api(request,env,url,email);
+    if(url.pathname.startsWith('/api/')) return await api(request,env,url,userKey);
     const asset=ASSETS[url.pathname];
     if(!asset) return new Response('찾을 수 없는 페이지입니다.',{status:404,headers:{'content-type':'text/plain; charset=utf-8'}});
     const [type,bytes]=asset;

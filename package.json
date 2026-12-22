@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "build": "node scripts/build.mjs",
-    "validate": "node scripts/validate-artifact.mjs"
+    "validate": "node scripts/validate-artifact.mjs",
+    "deploy": "node scripts/deploy-cloudflare.mjs"
   },
   "engines": {
     "node": ">=22"
