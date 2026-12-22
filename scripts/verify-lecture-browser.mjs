@@ -801,7 +801,6 @@ async function testFigures(page) {
   const source = page.locator('#view-source');
   const figure = page.locator('#figure-dialog');
   const toolbar = source.getByRole('region', {name: '그림 도구'});
-  const close = () => figure.getByRole('button', {name: '닫기', exact: true}).click();
   const insert = async () => {
     await figure.getByRole('button', {name: '노트에 넣기', exact: true}).click();
     await figure.waitFor({state: 'hidden'});
@@ -839,8 +838,37 @@ async function testFigures(page) {
   assert.equal(arrow.figure.elements[0].points.length, 3);
   assert.equal(arrow.figure.elements[0].endArrowhead, 'arrow');
   await toolbar.getByRole('button', {name: '그림 편집 · JPG 저장', exact: true}).click();
-  await figure.locator('.excalidraw canvas').first().waitFor();
-  await close();
+  const canvas = figure.locator('.excalidraw__canvas.interactive');
+  await canvas.waitFor();
+  const staticCanvas = figure.locator('.excalidraw__canvas.static');
+  const ink = await staticCanvas.evaluate(el => {
+    const {width, height} = el;
+    const data = el.getContext('2d').getImageData(0, 0, width, height).data;
+    const bounds = el.getBoundingClientRect();
+    let left = width, right = -1;
+    const columns = new Map();
+    for (let x = 0; x < width; x++) {
+      for (let y = 0; y < height; y++) {
+        const i = (y * width + x) * 4;
+        if (data[i + 3] < 150 || data[i] > 100 || data[i + 1] > 100 || data[i + 2] > 100) continue;
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        if (!columns.has(x)) columns.set(x, y);
+      }
+    }
+    const position = fraction => {
+      const x = Math.round(left + (right - left) * fraction);
+      return [bounds.x + x * bounds.width / width, bounds.y + columns.get(x) * bounds.height / height];
+    };
+    return {shaft: position(.2), vertex: position(160 / 315)};
+  });
+  await page.mouse.dblclick(...ink.shaft);
+  await page.mouse.move(...ink.vertex);
+  await page.mouse.down();
+  await page.mouse.move(ink.vertex[0], ink.vertex[1] + 40, {steps: 8});
+  await page.mouse.up();
+  const dragged = await insert();
+  assert.ok(Math.abs(dragged.figure.elements[0].points[1][1]) > 20, 'moving the vertex must update the saved arrow');
 
   await toolbar.getByRole('button', {name: '윤곽을 선으로 바꾸기', exact: true}).click();
   await figure.locator('.excalidraw canvas').first().waitFor();
