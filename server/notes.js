@@ -1,7 +1,7 @@
 import {validBoard} from '../worker/board.js';
 import {imageDataUrl, requestTranscription, selectedRegion} from '../worker/region.js';
 import {readFile} from 'node:fs/promises';
-import {failure, json, supabase} from './supabase.js';
+import {failure, json, streamJson, supabase} from './supabase.js';
 
 const TABLE = '/rest/v1/astra_notes';
 const BUCKET = 'astra-originals';
@@ -34,6 +34,14 @@ function present(row) {
     id: row.id, title: row.title, subject: row.subject, body: row.body, board: row.board,
     revision: row.revision, updatedAt: row.updated_at, attachment,
   };
+}
+
+function* ownerNoteList(notes, aiAvailable, account) {
+  yield '{"notes":[';
+  for (const [index, note] of notes.entries()) {
+    yield (index ? ',' : '') + JSON.stringify(note);
+  }
+  yield '],"aiAvailable":' + JSON.stringify(aiAvailable) + ',"account":' + JSON.stringify(account) + '}';
 }
 
 function signedUrl(config, path) {
@@ -128,7 +136,7 @@ export async function notesRoute(request, env, config, session, id, action) {
       });
       rows = await db(requestSupabase, TABLE, query);
     }
-    return json({notes: rows.map(present), aiAvailable: Boolean(env.OPENAI_API_KEY), account});
+    return streamJson(ownerNoteList(rows.map(present), Boolean(env.OPENAI_API_KEY), account));
   }
   if (!id && method === 'POST') {
     const input = await request.json();

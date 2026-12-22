@@ -1,11 +1,23 @@
 const ACCESS_COOKIE = '__Host-astra-access';
 const REFRESH_COOKIE = '__Host-astra-refresh';
 const SESSION_MAX_AGE = 60 * 60 * 24 * 30;
+const JSON_HEADERS = {'cache-control': 'no-store', 'x-content-type-options': 'nosniff'};
 
 export const json = (body, status = 200) => Response.json(body, {
   status,
-  headers: {'cache-control': 'no-store', 'x-content-type-options': 'nosniff'},
+  headers: JSON_HEADERS,
 });
+
+export function streamJson(fragments) {
+  const encoder = new TextEncoder();
+  function* bytes() {
+    for (const fragment of fragments) yield encoder.encode(fragment);
+  }
+  return new Response(ReadableStream.from(bytes()), {
+    headers: {...JSON_HEADERS, 'content-type': 'application/json'},
+  });
+}
+
 export const failure = (status, error) => json({error}, status);
 export const authRequired = () => json({
   code: 'AUTH_REQUIRED',

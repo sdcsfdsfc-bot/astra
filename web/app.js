@@ -778,6 +778,7 @@ document.addEventListener('click',async ev=>{
       const {note,block}=aiTarget;
       if(state.current!==note||!blockList(note).includes(block)){$('ai-status').textContent='편집할 구역을 다시 선택해 주세요.';return;}
       if(block.type==='math')text=window.AstraMarkup.mathSource(text);
+      if(!text){$('ai-status').textContent='구역에 넣을 수식을 입력해 주세요.';return;}
       if(text.length>4000){$('ai-status').textContent='구역 하나에는 최대 4,000자까지 넣을 수 있어요.';return;}
       block.body=text;
       aiDialog.close();sourceLinks.focusBlock(block.id);dirty();return;

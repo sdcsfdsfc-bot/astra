@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {handle} from '../api/astra.js';
+import {validBoard} from '../worker/board.js';
 
 const env = {SUPABASE_URL: 'https://astra-test.supabase.co', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test'};
 const owner = '25a00000-0000-4000-8000-000000000001';
@@ -143,4 +145,100 @@ test('email OTP, private notes, safe updates, attachments and local sign-out', a
 
   const loggedOut = await call('auth/logout', {method: 'POST', cookie: access});
   assert.ok(loggedOut.headers.getSetCookie().every(value => value.includes('Max-Age=0')));
+});
+
+test('the owner note list streams a handwritten-heavy term without changing its JSON', async t => {
+  const sampleBody = await readFile(new URL('../web/assets/frobenius.md', import.meta.url), 'utf8');
+  const sampleBoard = JSON.parse(await readFile(new URL('../web/assets/frobenius-board.json', import.meta.url), 'utf8'));
+  const subjects = ['미분방정식', '해석학', '디지털신호처리', '선형대수', '딥러닝'];
+  const notes = [
+    '정의에서 가정한 조건들을 확인하고 급수 전개가 수렴하는 구간과 경계점을 따로 계산한다.',
+    '원본의 왼쪽 예시와 오른쪽 증명이 이어진다. 아래 두 줄이 인덱스를 바꾸는 이유를 설명한다.',
+    '지표방정식의 두 근 차이가 정수인지 확인한다. 특별한 경우 로그 항을 포함한 두 번째 해를 검토한다.',
+    '계수의 점화식은 $n=0$에서 시작한다. 초기 조건을 넣으면 예제의 첫 항과 독립해의 개수를 알 수 있다.',
+    '부호를 바꾸면 원래 등식이 성립하지 않으므로 변형 앞뒤를 써서 비교한다. 예제에서 단위를 한 번 더 본다.',
+  ];
+  const rows = subjects.flatMap((subject, course) => Array.from({length: 20}, (_, lecture) => {
+    const id = 'course-' + course + '-lecture-' + (lecture + 1);
+    const index = course * 20 + lecture;
+    const board = {
+      ...sampleBoard,
+      strokes: Array.from({length: 110}, (_, stroke) => ({
+        color: ['#21614f', '#6a4fa1', '#dd8047'][stroke % 3],
+        points: Array.from({length: 32}, (_, point) => [
+          40 + (stroke * 19 + point * 3 + index * 7) % 690,
+          35 + (stroke * 17 + index * 11) % 330 + Math.round(Math.sin(point / 8 + stroke) * 18),
+        ]),
+      })),
+      sourceBlocks: Array.from({length: 16}, (_, block) => ({
+        id: 'source-' + block,
+        type: ['text', 'math', 'figure'][block % 3],
+        title: '증명 메모 ' + (block + 1),
+        body: Array.from({length: 5}, (_, line) => notes[(index + block + line) % notes.length]).join('\n'),
+        page: 1,
+        rect: {x: 0.08 + (block % 3) * 0.3, y: 0.05 + Math.floor(block / 3) * 0.14, w: 0.2, h: 0.1},
+      })),
+    };
+    assert.ok(validBoard(board));
+    return {
+      owner_id: owner, id, subject, title: subject + ' ' + (lecture + 1) + '강',
+      body: '## 첫 번째 풀이\n' + sampleBody + '\n## 다시 정리한 풀이\n' + sampleBody,
+      board, revision: 4, updated_at: '2026-12-22T03:30:00Z',
+      attachment_type: 'application/pdf', attachment_name: '강의 필기.pdf',
+      attachment_key: owner + '/' + id + '/25000000-0000-4000-8000-' + String(index).padStart(12, '0'),
+      internal_storage_metadata: 'not part of the note list',
+    };
+  }));
+  const expected = {
+    notes: rows.map(row => ({
+      id: row.id, subject: row.subject, title: row.title, body: row.body, board: row.board,
+      revision: row.revision, updatedAt: row.updated_at,
+      attachment: {
+        name: row.attachment_name,
+        type: row.attachment_type,
+        url: '/api/astra?route=notes%2F' + row.id + '%2Ffile&v=4&source=' + row.attachment_key.split('/').at(-1),
+      },
+    })),
+    aiAvailable: false,
+    account: session(owner).user,
+  };
+  const expectedBytes = Buffer.byteLength(JSON.stringify(expected));
+  assert.ok(expectedBytes > 4_500_000, 'Fixture must exercise the Vercel non-streamed limit.');
+  t.diagnostic(rows.length + ' private notes, ' + expectedBytes + ' streamed JSON bytes');
+  t.mock.method(globalThis, 'fetch', async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.origin, env.SUPABASE_URL);
+    if (url.pathname === '/auth/v1/token') {
+      assert.equal(url.searchParams.get('grant_type'), 'refresh_token');
+      return Response.json(session(owner));
+    }
+    assert.equal(url.pathname, '/rest/v1/astra_notes', 'The list must never sign or fetch an original.');
+    assert.equal(options.method, 'GET');
+    assert.equal(options.headers.get('authorization'), 'Bearer owner-token');
+    assert.equal(url.searchParams.get('owner_id'), 'eq.' + owner);
+    assert.equal(url.searchParams.get('order'), 'updated_at.desc');
+    return Response.json(rows);
+  });
+
+  const response = await call('notes', {cookie: refresh});
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /^application\/json/);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('content-length'), null);
+  assert.equal(response.headers.getSetCookie().length, 2);
+
+  const reader = response.clone().body.getReader();
+  const browserJson = response.json();
+  let chunks = 0;
+  let size = 0;
+  while (true) {
+    const {done, value} = await reader.read();
+    if (done) break;
+    chunks++;
+    size += value.byteLength;
+  }
+  assert.ok(chunks > 1, 'The list is not buffered in a single output chunk.');
+  assert.equal(size, expectedBytes);
+  assert.deepEqual(await browserJson, expected);
 });
