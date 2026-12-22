@@ -17,3 +17,41 @@ assert.equal(
 );
 
 console.log("Artifact is valid ESM and exports default.fetch");
+
+const workerFetch = workerModule.default.fetch;
+const notesUrl = "https://astra.example/api/notes";
+const identity = email => ({access: {getIdentity: async () => ({email})}});
+
+const anonymous = await workerFetch(new Request(notesUrl), {}, {});
+assert.equal(anonymous.status, 403);
+assert.equal((await anonymous.json()).code, "AUTH_REQUIRED");
+
+const unverified = await workerFetch(new Request(notesUrl, {
+  headers: {"x-astra-account": encodeURIComponent("owner@example.com")},
+}), {}, identity(undefined));
+assert.equal(unverified.status, 403);
+
+const otherAccount = await workerFetch(new Request(notesUrl + "/frobenius", {
+  method: "PATCH",
+  headers: {"x-astra-account": encodeURIComponent("owner@example.com")},
+}), {}, identity("other@example.com"));
+assert.equal(otherAccount.status, 409);
+
+const sample = {id:"frobenius",board:"{}"};
+const db = {
+  prepare(sql) {
+    assert.match(sql, /WHERE owner_id = \?/);
+    return {bind(owner) {
+      assert.equal(owner, "owner@example.com");
+      return {all: async () => ({results:[sample]})};
+    }};
+  },
+};
+const signedIn = await workerFetch(new Request(notesUrl), {DB:db}, identity(" Owner@Example.com "));
+assert.equal(signedIn.status, 200);
+assert.equal(signedIn.headers.get("cache-control"), "no-store");
+const data = await signedIn.json();
+assert.deepEqual(data.account, {id:"owner@example.com",email:"owner@example.com"});
+assert.equal(data.notes[0].id, "frobenius");
+
+console.log("Verified Access identity, account isolation and account display");

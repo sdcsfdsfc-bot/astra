@@ -98,13 +98,18 @@ function encodeBytes(buffer) {
   return btoa(binary);
 }
 
-async function api(request,env,url,owner) {
+async function api(request,env,url,account) {
+  const owner=account.id;
+  const expectedAccount=request.headers.get('x-astra-account');
+  if(expectedAccount!==null && expectedAccount!==encodeURIComponent(owner)) {
+    return fault(409,'로그인 계정이 바뀌었어요. 편집을 이어가려면 이전 이메일로 다시 로그인해 주세요.');
+  }
   if(!env.DB) return fault(503,'노트 저장소에 연결할 수 없어요.');
   const origin=request.headers.get('origin');
   if(request.method!=='GET' && origin && origin!==url.origin) return fault(403,'사이트 안에서 다시 시도해 주세요.');
   const [,,section,id,action]=url.pathname.split('/');
   if(section!=='notes') return fault(404,'요청을 찾을 수 없어요.');
-  if(!id && request.method==='GET') return reply({notes:await list(env.DB,owner),aiAvailable:Boolean(env.OPENAI_API_KEY)});
+  if(!id && request.method==='GET') return reply({notes:await list(env.DB,owner),aiAvailable:Boolean(env.OPENAI_API_KEY),account});
   if(!id && request.method==='POST') {
     const json=await request.json();
     const title=shortText(json.title,130),subject=shortText(json.subject,50);
@@ -137,14 +142,14 @@ async function api(request,env,url,owner) {
 
 export default {async fetch(request,env,ctx) {
   try {
-    if(!ctx?.access) return fault(403,'Cloudflare Access로 로그인해 주세요.');
+    if(!ctx?.access) return reply({code:'AUTH_REQUIRED',error:'이메일로 로그인해 주세요.'},403);
     const identity=await ctx.access.getIdentity();
     const email=shortText(identity?.email,254).toLowerCase();
     const userId=shortText(identity?.user_uuid,128);
     const userKey=email || (userId ? 'access:'+userId : '');
-    if(!userKey) return fault(403,'Cloudflare Access에서 사용자 정보를 확인할 수 없어요.');
+    if(!userKey) return reply({code:'AUTH_REQUIRED',error:'로그인 정보를 확인할 수 없어요. 이메일로 다시 로그인해 주세요.'},403);
     const url=new URL(request.url);
-    if(url.pathname.startsWith('/api/')) return await api(request,env,url,userKey);
+    if(url.pathname.startsWith('/api/')) return await api(request,env,url,{id:userKey,email:email||null});
     const asset=ASSETS[url.pathname];
     if(!asset) return new Response('찾을 수 없는 페이지입니다.',{status:404,headers:{'content-type':'text/plain; charset=utf-8'}});
     const [type,bytes]=asset;

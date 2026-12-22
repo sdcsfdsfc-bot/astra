@@ -20,7 +20,7 @@ const icon = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" 
 const $ = id=>document.getElementById(id);
 document.querySelectorAll('[data-icon]').forEach(el=>{el.innerHTML=icon(el.dataset.icon);});
 
-const state={notes:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null};
+const state={notes:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null,account:null};
 const W=750,H=475,brush='#21614f';
 const board=$('board-surface'), paths=$('board-lines'), cards=$('board-cards');
 const $workspace=$('workspace'), saveBtn=$('save-note');
@@ -48,14 +48,27 @@ function status(message){
 }
 function endpoint(id=state.current?.id){return '/api/notes'+(id?'/'+encodeURIComponent(id):'');}
 async function api(path,opts) {
-  const response=await fetch(path,opts);
-  let data;
-  try{data=await response.json();}catch{throw new Error('사이트에 연결할 수 없어요. 다시 열어 주세요.');}
+  const headers=new Headers(opts?.headers);
+  if(state.account)headers.set('x-astra-account',encodeURIComponent(state.account.id));
+  const response=await fetch(path,{...opts,headers,redirect:'manual'});
+  const data=await response.json().catch(()=>null);
+  if(response.type==='opaqueredirect' || response.status===401 || data?.code==='AUTH_REQUIRED'){
+    const message=state.dirty
+      ?'새 탭에서 같은 이메일로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.'
+      :'계속하려면 이메일로 로그인해 주세요.';
+    $('login-required').hidden=false;
+    $('login-message').textContent=message;
+    const error=new Error(message);
+    error.loginRequired=true;
+    throw error;
+  }
+  if(!data)throw new Error('사이트에 연결할 수 없어요. 다시 열어 주세요.');
   if(!response.ok) {
     const error=new Error(data.error||'다시 시도해 주세요.');
     error.status=response.status;
     throw error;
   }
+  $('login-required').hidden=true;
   return data;
 }
 function jsonRequest(method,body){return {method,headers:{'content-type':'application/json'},body:JSON.stringify(body)};}
@@ -422,6 +435,19 @@ $('search').addEventListener('input',ev=>{state.search=ev.target.value;renderSid
 $('transcript').addEventListener('input',ev=>{if(!state.current)return;state.current.body=ev.target.value;dirty();});
 $('file-input').addEventListener('change',ev=>void upload(ev.target.files[0]));
 saveBtn.addEventListener('click',()=>void save());
+$('logout').addEventListener('click',async ev=>{
+  const button=ev.currentTarget;
+  if(state.busy){notify('진행 중인 작업이 끝난 뒤 로그아웃해 주세요.');return;}
+  button.disabled=true;
+  try{
+    if(!await save())return;
+    if(state.dirty || state.busy){
+      notify('편집 내용을 저장한 뒤 로그아웃해 주세요.');
+      return;
+    }
+    location.assign('/cdn-cgi/access/logout');
+  }finally{button.disabled=false;}
+});
 window.addEventListener('beforeunload',ev=>{if(state.dirty){ev.preventDefault();ev.returnValue='';}});
 noteForm.addEventListener('submit',async ev=>{
   ev.preventDefault();const fields=new FormData(noteForm),input={title:fields.get('title').trim(),subject:fields.get('subject').trim()};
@@ -498,12 +524,16 @@ document.addEventListener('click',async ev=>{
 (async()=>{
   try{
     const initial=await api('/api/notes');
-    state.notes=initial.notes;state.ai=initial.aiAvailable;
+    state.notes=initial.notes;state.ai=initial.aiAvailable;state.account=initial.account;
+    const email=state.account.email;
+    $('account-email').textContent=email||'로그인됨';
+    $('account-email').title=email||'';
+    $('account').hidden=false;
     const next=state.notes[0];
     if(next)selectNote(next.id);
     else{$('loading').textContent='표시할 노트가 없어요.';}
   }catch(error){
-    $('loading').textContent=error.message;
-
+    if(error.loginRequired)$('loading').hidden=true;
+    else $('loading').textContent=error.message;
   }
 })();

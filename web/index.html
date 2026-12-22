@@ -13,7 +13,10 @@
     <button type="button" class="btn primary new-note" data-action="new-note"><span data-icon="plus"></span> 새 노트</button>
     <nav aria-label="과목"><p class="side-heading">과목</p><div id="subjects"></div></nav>
     <section class="notes-list" aria-label="노트 목록"><p class="side-heading">노트</p><label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="노트 검색" aria-label="노트 검색"></label><div id="notes"></div></section>
-    <div class="sidebar-foot"><span data-icon="lock"></span> 내 학습 공간</div>
+    <div class="sidebar-foot" id="account" hidden>
+      <div class="account-info"><span data-icon="lock"></span><span id="account-email"></span></div>
+      <button class="btn compact" type="button" id="logout">로그아웃</button>
+    </div>
   </aside>
   <main class="work">
     <header class="topbar">
@@ -21,6 +24,10 @@
       <div class="top-actions"><output id="save-status" aria-live="polite"></output><button type="button" class="btn primary save-btn" id="save-note" disabled><span data-icon="check"></span> 저장</button></div>
     </header>
     <div class="main-inner">
+      <section id="login-required" class="login-notice" aria-label="로그인" hidden>
+        <p id="login-message" role="status"></p>
+        <a class="btn compact" href="/" target="_blank" rel="noopener" aria-label="새 탭에서 이메일로 로그인">이메일 로그인</a>
+      </section>
       <section id="loading" class="loading" aria-live="polite">노트를 불러오는 중…</section>
       <div id="workspace" hidden>
         <header class="note-header">
