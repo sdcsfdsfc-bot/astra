@@ -31,6 +31,8 @@ svg{display:block;width:1.125em;height:1.125em;flex:none}
 .save-btn{min-width:86px}.mobile-menu{display:none}
 .main-inner{max-width:1630px;margin:0 auto;padding:28px clamp(17px,3vw,38px) 32px}.loading{padding:28px 0;color:var(--muted)}
 .login-notice{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px;margin-bottom:16px;padding:12px 14px;border:1px solid var(--line);border-radius:8px;background:var(--mint);font-size:.92rem}
+.email-login{display:grid;width:min(100%,340px);gap:8px}.email-login label{display:block;font-weight:650}.email-login input{width:100%;padding:8px 10px;border:1px solid #b5c9bd;border-radius:7px;background:white;color:var(--ink)}
+.email-login .login-actions{display:flex;flex-wrap:wrap;gap:8px}.email-login #signin-status:empty{display:none}
 .note-header{display:flex;align-items:end;justify-content:space-between;gap:16px;margin-bottom:24px}
 .course-eyebrow{font-size:.86rem;font-weight:720;color:var(--deep);margin:0 0 6px;letter-spacing:-.02em}
 h1{font-size:clamp(1.62rem,3.1vw,2.48rem);line-height:1.17;letter-spacing:-.055em;overflow-wrap:anywhere}

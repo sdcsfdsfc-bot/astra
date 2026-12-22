@@ -1,6 +1,36 @@
 # Astra · 필기실
 
-손필기 원본과 풀이 보드를 나란히 보고, 과목별로 노트를 편집하는 웹사이트입니다. 이메일 주소가 로그인 아이디입니다. PC와 iPad에서 같은 이메일로 로그인하면 노트와 첨부를 이어서 볼 수 있습니다.
+손필기 원본과 풀이 보드를 나란히 보고, 과목별로 노트를 편집하는 웹사이트입니다. PC와 iPad에서 같은 이메일로 로그인하면 노트와 첨부를 이어서 볼 수 있습니다.
+
+## Supabase와 Vercel 설정
+
+### 1. Supabase 프로젝트 만들기
+
+1. [Supabase Dashboard](https://supabase.com/dashboard)에서 기존 계정으로 로그인하고 **New project**로 Astra 전용 프로젝트를 만듭니다.
+2. **SQL Editor → New query**에서 [Astra SQL](supabase/migrations/0001_astra.sql) 전체를 붙이고 **Run**합니다. 노트 테이블, 사용자별 접근 정책, 비공개 첨부 버킷을 만듭니다.
+3. **Authentication → Sign In / Providers**에서 Email을 켜고 **Allow new users to sign up**을 끕니다. **Authentication → Users → Add user → Create new user**에서 본인 이메일의 사용자를 생성합니다. 암호 입력란이 있으면 임의의 강한 암호를 쓰고, **Auto Confirm User** 옵션이 있다면 본인 주소에 체크합니다. Astra 화면에서는 이메일 코드로 로그인합니다.
+4. **Authentication → Email Templates → Magic Link**의 HTML에 `{{ .Token }}`을 넣고 저장합니다. Astra 화면은 메일에 들어 있는 숫자 코드를 받습니다. 예를 들어 `<p>Astra 로그인 코드 {{ .Token }}</p>`를 사용합니다.
+5. 기본 메일 발송은 Supabase 조직에 등록된 이메일로만 테스트할 수 있습니다. 개인 사용 중에도 대상이나 발송 한도가 부족하면 [SMTP 설정](https://supabase.com/docs/guides/auth/auth-smtp)을 연결합니다.
+
+### 2. Vercel에서 GitHub 연결하기
+
+1. [Vercel](https://vercel.com/new)에서 **Add New → Project → Import Git Repository**를 열고 `sdcsfdsfc-bot/astra`를 선택합니다.
+2. 루트는 저장소 최상단, Framework Preset은 **Other**를 선택합니다. `vercel.json`에 빌드 명령 `npm run build:vercel`과 출력 폴더 `dist/vercel`이 들어 있습니다.
+3. **Environment Variables**에서 아래 값을 설정하고 **Deploy**합니다. Supabase의 프로젝트 연결 화면에서 프로젝트 URL과 Publishable key를 복사합니다. 기존 프로젝트에 값을 추가했다면 재배포합니다.
+
+   | 이름 | 값 |
+   | --- | --- |
+   | `SUPABASE_URL` | `https://<project-ref>.supabase.co` |
+   | `SUPABASE_PUBLISHABLE_KEY` | `sb_publishable_`로 시작하는 프로젝트 키 |
+   | `OPENAI_API_KEY` | 사이트에서 원클릭 AI 전사를 쓸 경우에만 입력 |
+
+4. Vercel 주소를 열고 이메일로 받은 코드를 입력합니다. PC에서 노트를 저장한 뒤 iPad에서 같은 계정으로 열어 제목과 본문이 보이는지 확인합니다.
+
+노트와 첨부는 계정마다 분리됩니다. 기존 Cloudflare나 ChatGPT Sites에 저장한 노트와 첨부는 별도로 이전해야 합니다.
+
+## Cloudflare 환경
+
+이전 Cloudflare 배포 환경에서는 기존 Workers 빌드와 Access 로그인 설정을 사용할 수 있습니다.
 
 - 화면과 문구는 `web/index.html`, `web/style.css`, `web/app.js`에서 수정합니다.
 - 서버 동작은 `worker/index.js`에서 수정합니다.

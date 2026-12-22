@@ -19,6 +19,10 @@ const icons = {
 const icon = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">'+(icons[name]||'')+'</svg>';
 const $ = id=>document.getElementById(id);
 document.querySelectorAll('[data-icon]').forEach(el=>{el.innerHTML=icon(el.dataset.icon);});
+const useSupabase=typeof ASTRA_SUPABASE!=='undefined' && ASTRA_SUPABASE;
+const loginForm=$('email-login'), loginEmail=$('signin-email'), loginCode=$('signin-code');
+let waitingForCode=false;
+if(useSupabase){$('external-login').hidden=true;loginForm.hidden=false;}
 
 const state={notes:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null,account:null};
 const W=750,H=475,brush='#21614f';
@@ -50,14 +54,16 @@ function endpoint(id=state.current?.id){return '/api/notes'+(id?'/'+encodeURICom
 async function api(path,opts) {
   const headers=new Headers(opts?.headers);
   if(state.account)headers.set('x-astra-account',encodeURIComponent(state.account.id));
-  const response=await fetch(path,{...opts,headers,redirect:'manual'});
+  const url=useSupabase?'/api/astra?'+new URLSearchParams({route:path.slice(5)}):path;
+  const response=await fetch(url,{...opts,headers,redirect:'manual'});
   const data=await response.json().catch(()=>null);
   if(response.type==='opaqueredirect' || response.status===401 || data?.code==='AUTH_REQUIRED'){
     const message=state.dirty
-      ?'새 탭에서 같은 이메일로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.'
+      ?(useSupabase?'같은 이메일로 다시 로그인한 뒤 저장해 주세요.':'새 탭에서 같은 이메일로 로그인한 뒤, 이 탭으로 돌아와 저장해 주세요.')
       :'계속하려면 이메일로 로그인해 주세요.';
     $('login-required').hidden=false;
     $('login-message').textContent=message;
+    if(useSupabase && state.account?.email && !waitingForCode)loginEmail.value=state.account.email;
     const error=new Error(message);
     error.loginRequired=true;
     throw error;
@@ -72,6 +78,43 @@ async function api(path,opts) {
   return data;
 }
 function jsonRequest(method,body){return {method,headers:{'content-type':'application/json'},body:JSON.stringify(body)};}
+
+function loginStep(next){
+  waitingForCode=next;
+  loginEmail.readOnly=next;
+  loginCode.value='';loginCode.required=next;
+  $('signin-code-field').hidden=!next;
+  $('signin-reset').hidden=!next;
+  $('signin-submit').textContent=next?'로그인':'코드 받기';
+}
+
+loginForm.addEventListener('submit',async event=>{
+  event.preventDefault();
+  const submit=$('signin-submit'), status=$('signin-status');
+  submit.disabled=true;$('signin-reset').disabled=true;status.textContent='';
+  const email=loginEmail.value.trim();
+  try{
+    if(!waitingForCode){
+      await api('/api/auth/code',jsonRequest('POST',{email}));
+      $('login-required').hidden=false;
+      loginStep(true);
+      status.textContent='등록된 이메일로 코드를 보냈어요.';
+      loginCode.focus();
+      return;
+    }
+    await api('/api/auth/verify',jsonRequest('POST',{email,code:loginCode.value.trim()}));
+    loginStep(false);
+    if(state.current)notify('로그인했어요. 이 탭의 편집 내용을 계속 저장할 수 있어요.');
+    else await loadNotes();
+  }catch(error){
+    $('login-required').hidden=false;
+    status.textContent=error.message;
+  }finally{submit.disabled=false;$('signin-reset').disabled=false;}
+});
+$('signin-reset').addEventListener('click',()=>{
+  loginStep(false);$('signin-status').textContent='';loginEmail.focus();
+});
+
 const clone=(value)=>JSON.parse(JSON.stringify(value));
 const cardById=(id)=>state.current?.board.cards.find(c=>c.id===id);
 
@@ -410,10 +453,20 @@ async function upload(file){
   if(!await save())return;
   state.busy=true;status('업로드 중…');
   try{
-    const data=await api(endpoint()+'/file',{method:'PUT',headers:{'content-type':file.type||'application/octet-stream','x-file-name':encodeURIComponent(file.name)},body:file});
+    const data=useSupabase?await uploadToSupabase(file):await api(endpoint()+'/file',{method:'PUT',headers:{'content-type':file.type||'application/octet-stream','x-file-name':encodeURIComponent(file.name)},body:file});
     updatedNote(data,false);renderOriginal();notify('원본을 올렸어요.');
   }catch(error){notify(error.message);}
   finally{state.busy=false;status(state.dirty?'편집 중':'저장됨');$('file-input').value='';if(state.dirty){clearTimeout(saveTimer);saveTimer=setTimeout(()=>void save(),500);}}
+}
+async function uploadToSupabase(file){
+  const type=file.type||'application/octet-stream';
+  const upload=await api(endpoint()+'/upload',jsonRequest('POST',{type,size:file.size}));
+  const body=new FormData();
+  body.append('cacheControl','0');
+  body.append('',file);
+  const response=await fetch(upload.url,{method:'PUT',body});
+  if(!response.ok)throw new Error('원본을 저장하지 못했어요. 다시 시도해 주세요.');
+  return api(endpoint()+'/file',jsonRequest('POST',{path:upload.path,revision:upload.revision,name:file.name}));
 }
 function openAI(){
   $('ai-info').textContent=state.ai?'노트에 올린 이미지에서 수식과 풀이를 읽어요. 적용하기 전에 전사 결과를 확인할 수 있어요.':'ChatGPT에 원본과 아래 요청을 보내고, 받은 결과를 여기에 붙여넣으세요.';
@@ -445,8 +498,12 @@ $('logout').addEventListener('click',async ev=>{
       notify('편집 내용을 저장한 뒤 로그아웃해 주세요.');
       return;
     }
-    location.assign('/cdn-cgi/access/logout');
-  }finally{button.disabled=false;}
+    if(useSupabase){
+      await api('/api/auth/logout',{method:'POST'});
+      location.replace('/');
+    }else location.assign('/cdn-cgi/access/logout');
+  }catch(error){notify(error.message);}
+  finally{button.disabled=false;}
 });
 window.addEventListener('beforeunload',ev=>{if(state.dirty){ev.preventDefault();ev.returnValue='';}});
 noteForm.addEventListener('submit',async ev=>{
@@ -521,7 +578,9 @@ document.addEventListener('click',async ev=>{
   }
 });
 
-(async()=>{
+async function loadNotes(){
+  $('loading').hidden=false;
+  $('loading').textContent='노트를 불러오는 중…';
   try{
     const initial=await api('/api/notes');
     state.notes=initial.notes;state.ai=initial.aiAvailable;state.account=initial.account;
@@ -536,4 +595,5 @@ document.addEventListener('click',async ev=>{
     if(error.loginRequired)$('loading').hidden=true;
     else $('loading').textContent=error.message;
   }
-})();
+}
+void loadNotes();

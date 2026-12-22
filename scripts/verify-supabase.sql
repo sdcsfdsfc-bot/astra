@@ -1,0 +1,77 @@
+-- Disposable PostgreSQL schemas providing the Supabase interfaces used by the migration.
+create role anon;
+create role authenticated;
+create schema auth;
+create schema storage;
+create table auth.users(id uuid primary key);
+create function auth.uid() returns uuid language sql stable
+as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+create function storage.foldername(name text) returns text[] language sql immutable
+as $$ select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'),1)-1] $$;
+create table storage.buckets(
+  id text primary key, name text not null, public boolean not null,
+  file_size_limit bigint, allowed_mime_types text[]
+);
+create table storage.objects(bucket_id text references storage.buckets(id), name text, metadata jsonb);
+alter table storage.objects enable row level security;
+grant usage on schema auth, storage to anon, authenticated;
+grant select, insert, delete on storage.objects to authenticated;
+grant select on storage.objects to anon;
+
+\i /tmp/astra-migration.sql
+\i /tmp/astra-migration.sql
+
+insert into auth.users values ('25a00000-0000-4000-8000-000000000001'), ('25a00000-0000-4000-8000-000000000002');
+set role authenticated;
+select set_config('request.jwt.claim.sub', '25a00000-0000-4000-8000-000000000001', false);
+insert into astra_notes(id, title, subject) values ('my-note', '미방 필기', '미분방정식');
+insert into storage.objects values (
+  'astra-originals', '25a00000-0000-4000-8000-000000000001/my-note/file',
+  '{"size":7900000,"mimetype":"application/pdf"}'
+);
+
+do $$
+declare
+  n astra_notes;
+  deleted_count integer;
+begin
+  select * into n from astra_attach_original('my-note', 0, '25a00000-0000-4000-8000-000000000001/my-note/file', '원본.pdf');
+  if n.revision is distinct from 1 or n.attachment_type is distinct from 'application/pdf' then
+    raise exception 'File reservation failed to attach';
+  end if;
+  if exists (select 1 from astra_attach_original('my-note', 0, '25a00000-0000-4000-8000-000000000001/my-note/file', '다른이름.pdf')) then
+    raise exception 'Stale revision was accepted';
+  end if;
+  delete from storage.objects where name = n.attachment_key;
+  get diagnostics deleted_count = row_count;
+  if deleted_count <> 0 then raise exception 'Referenced object was deleted'; end if;
+end;
+$$;
+
+select set_config('request.jwt.claim.sub', '25a00000-0000-4000-8000-000000000002', false);
+do $$
+begin
+  if exists(select 1 from astra_notes) or exists(select 1 from storage.objects) then
+    raise exception 'Other user can see private data';
+  end if;
+  begin
+    insert into astra_notes(owner_id, id, title, subject) values (
+      '25a00000-0000-4000-8000-000000000001', 'another-note', '다른 노트', '미방'
+    );
+    raise exception 'Other user can write to someone else';
+  exception when insufficient_privilege then
+    null;
+  end;
+end;
+$$;
+reset role;
+
+do $$
+begin
+  if has_table_privilege('anon', 'astra_notes', 'SELECT')
+      or has_function_privilege('anon', 'astra_attach_original(text,integer,text,text)', 'EXECUTE')
+      or (select public from storage.buckets where id='astra-originals') then
+    raise exception 'Anonymous access or a public bucket is enabled';
+  end if;
+end;
+$$;
