@@ -84,6 +84,7 @@
             <div id="view-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
               <nav id="reading-outline" class="reading-outline" aria-label="전사 목차" hidden></nav>
               <article id="reading" class="reading"></article>
+              <div id="reading-figures" aria-label="정리한 그림" hidden></div>
               <nav id="reading-sources" class="reading-outline" aria-label="원본 연결 블록" hidden></nav>
             </div>
           </section>
@@ -93,6 +94,16 @@
   </main>
 </div>
 <dialog id="note-dialog"><form id="note-form"><h2 id="note-dialog-title">새 노트</h2><label>제목<input name="title" required maxlength="130" placeholder="예: 7강 · 라플라스 변환"></label><label>과목<input name="subject" list="course-options" required maxlength="50" placeholder="예: 미분방정식"></label><datalist id="course-options"></datalist><label id="note-template-label">시작 형식<select name="template"><option value="blank">빈 노트</option><option value="lecture">강의 요약 · 핵심 개념, 정리, 예제</option><option value="solution">풀이 정리 · 문제, 풀이, 다시 볼 점</option></select></label><div class="dialog-actions"><button type="button" class="btn" data-close="note-dialog">취소</button><button class="btn primary" type="submit">확인</button></div></form></dialog>
+<dialog id="figure-dialog" aria-labelledby="figure-dialog-title">
+  <header class="figure-heading">
+    <h2 id="figure-dialog-title">그림 편집</h2>
+    <button class="btn compact figure-close" type="button" autofocus>닫기</button>
+  </header>
+  <p class="figure-help"></p>
+  <div class="figure-stage"></div>
+  <p class="figure-status" role="status"></p>
+  <div class="figure-actions"></div>
+</dialog>
 <dialog id="subject-dialog" aria-labelledby="subject-dialog-title">
   <form id="subject-form">
     <h2 id="subject-dialog-title">과목 추가</h2>

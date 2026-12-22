@@ -48,6 +48,7 @@ const sourceLinks=window.AstraSourceLinks.init({
   container:$('source-links'),getNote:()=>state.current,onChange:()=>dirty(),
   onSelect:(note,block)=>rememberNoteLocation(note.id,block?.id),
   canDraft:()=>state.ai,onDraft:(note,block)=>openAI({note,block}),
+  onFigure:useSupabase?editFigure:null,
 });
 $('open-publication').hidden=!useSupabase;
 let editingCard=null, noteDialogMode='new', drag=null, draw=null, scale=1, saveTimer, toastTimer;
@@ -135,6 +136,35 @@ const clone=(value)=>JSON.parse(JSON.stringify(value));
 const cardById=(id)=>state.current?.board.cards.find(c=>c.id===id);
 const normalized=value=>String(value??'').normalize('NFKC').toLocaleLowerCase();
 const blockList=note=>Array.isArray(note.board.sourceBlocks)?note.board.sourceBlocks:[];
+
+async function editFigure(mode,note,block){
+  if (state.busy || state.current !== note || !state.account) return;
+  const account = state.account.id;
+  const original = block.figure;
+  const dialog = $('figure-dialog');
+  try {
+    const {openFigure} = await import('/figure-tools.js');
+    if (state.current !== note || !blockList(note).includes(block) || state.account?.id !== account) return;
+    await openFigure({
+      dialog, mode, note, block, account,
+      refreshSession: () => api('/api/session'),
+      apply(figure) {
+        if (state.current !== note || !blockList(note).includes(block) || block.figure !== original || state.account?.id !== account) {
+          throw new Error('편집할 그림 구역을 다시 열어 주세요.');
+        }
+        const sourceBlocks = blockList(note).map(source => source === block ? {...source, figure} : source);
+        if (JSON.stringify({...note.board, sourceBlocks}).length > 750000) {
+          throw new Error('이 노트의 그림 저장 공간을 다 썼어요. JPG로 저장하거나 그림을 새 노트에 나눠 넣어 주세요.');
+        }
+        block.figure = figure;
+        dirty();
+        sourceLinks.render();
+      },
+    });
+  } catch (error) {
+    notify(error.message || '그림 도구를 열 수 없어요.');
+  }
+}
 
 function searchNote(note, terms){
   if(!terms.length)return {note};
@@ -469,6 +499,19 @@ function renderReading(){
     button.addEventListener('click',()=>{setTab('source');sourceLinks.focusBlock(block.id);});
     return button;
   }));
+  const figures = $('reading-figures');
+  if (figures) {
+    const images = blocks.flatMap(block => {
+      const image = window.AstraSourceLinks.figurePreview(block);
+      if (!image) return [];
+      const figure = item('figure','reading-figure');
+      figure.append(image);
+      if (block.title) figure.append(item('figcaption','',block.title));
+      return [figure];
+    });
+    figures.replaceChildren(...images);
+    figures.hidden = !images.length;
+  }
 }
 
 function insertTranscript(template){

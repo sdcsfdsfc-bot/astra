@@ -126,7 +126,17 @@
     field.dispatchEvent(new Event('input', {bubbles: true}));
   }
 
-  function init({container, getNote, onChange, onSelect, canDraft, onDraft}) {
+  function figurePreview(block) {
+    const src = block.figure?.jpg;
+    if (typeof src !== 'string' || src.length > 185_000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(src)) return null;
+    const image = element('img', 'figure-preview');
+    image.alt = block.title || '정리한 그림';
+    image.src = src;
+    image.loading = 'lazy';
+    return image;
+  }
+
+  function init({container, getNote, onChange, onSelect, canDraft, onDraft, onFigure}) {
     if (!container || typeof getNote !== 'function') throw new TypeError('Source links need a container and a note getter.');
 
     let currentId;
@@ -558,9 +568,32 @@
       const description = element('p', 'sl-source-state');
       const draft = source && mode === 'image' && canDraft?.() && onDraft
         ? button('선택 구역 AI 초안', () => onDraft(note, selected)) : null;
+      const pictureTools = element('div', 'sl-actions');
+      const cropActions = [];
+      const picture = onFigure && (selected.type === 'figure' || selected.figure);
+      if (picture) {
+        if (selected.figure) {
+          pictureTools.append(button(selected.figure.kind === 'image' ? '이미지 보기 · JPG 저장' : '그림 편집 · JPG 저장',
+            () => onFigure('edit', note, selected)));
+        }
+        if (source && mode === 'image') {
+          for (const [action, label] of [
+            ['lines', '편집 가능한 선으로 정리'],
+            ['image', '이미지 그대로 넣기'],
+            ['trace', '윤곽을 선으로 바꾸기'],
+          ]) {
+            const control = button(label, () => onFigure(action, note, selected));
+            cropActions.push(control);
+            pictureTools.append(control);
+          }
+        }
+        pictureTools.append(button('그래프 좌표 가져오기', () => onFigure('graph', note, selected)));
+      }
       const describe = () => {
         description.textContent = sourceDescription(selected, mode);
-        if (draft) draft.disabled = !validRect(selected.rect);
+        const hasCrop = Boolean(validRect(selected.rect));
+        if (draft) draft.disabled = !hasCrop;
+        for (const control of cropActions) control.disabled = !hasCrop;
       };
       heading.append(element('h3', '', filename || '원본 위치'), description);
       original.append(heading);
@@ -572,6 +605,14 @@
       }
       if (draft) original.append(draft);
       container.append(original);
+      if (picture) {
+        const figure = element('section', 'sl-edit figure-tools');
+        figure.setAttribute('aria-label', '그림 도구');
+        const preview = figurePreview(selected);
+        if (preview) figure.append(preview);
+        figure.append(pictureTools);
+        container.append(figure);
+      }
     }
 
     function focusBlock(id) {
@@ -595,5 +636,5 @@
     return {render, focusBlock, sourceChanged};
   }
 
-  window.AstraSourceLinks = Object.freeze({init, detachSourceReferences, rectangleBetween});
+  window.AstraSourceLinks = Object.freeze({init, detachSourceReferences, rectangleBetween, figurePreview});
 })();

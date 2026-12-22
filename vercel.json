@@ -7,6 +7,10 @@
     "api/astra.js": {
       "maxDuration": 90,
       "includeFiles": "web/assets/frobenius*"
+    },
+    "api/figure_extract.py": {
+      "maxDuration": 30,
+      "includeFiles": "vendor/diagram2drawio/**"
     }
   },
   "headers": [

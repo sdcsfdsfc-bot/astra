@@ -31,6 +31,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - run: npm install --package-lock=false
       - run: npm run build && npm run validate && node --check web/app.js && node --check scripts/deploy-cloudflare.mjs
       - run: npm run build:vercel && node --check dist/vercel/app.js && node --test scripts/verify-google.mjs scripts/verify-supabase.mjs scripts/verify-sharing.mjs scripts/verify-board.mjs scripts/verify-region.mjs scripts/verify-markup.mjs
       - name: Verify Supabase SQL policies
@@ -57,3 +58,15 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.62.1 katex@0.19.1
       - run: npx playwright install --with-deps chromium
       - run: npm run build:vercel && node scripts/verify-lecture-browser.mjs
+  figure-recognition:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m unittest discover -s scripts -p 'verify_figures.py'

@@ -59,6 +59,7 @@ const mime = {
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.woff2': 'font/woff2',
 };
 const katexPath = '/npm/katex@0.19.1/dist/';
 const katexMime = {
@@ -214,6 +215,19 @@ const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://127.0.0.1');
     if (url.pathname === '/api/astra' || url.pathname === googleCallbackPath) return await api(request, response, url);
+    if (url.pathname === '/api/figure_extract') {
+      assert.equal(request.headers['x-astra-account'], account.id);
+      assert.equal(request.headers['x-astra-figure'], 'extract');
+      assert.equal(request.method, 'POST');
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const image = Buffer.concat(chunks);
+      assert.ok(image.length && !image.equals(originalBytes), 'recognition receives only the selected crop');
+      const points = [[100, 195], [260, 195], [415, 235]];
+      return url.searchParams.get('mode') === 'trace'
+        ? send(response, 200, {paths: [{points: [...points, points[0]], color: '#16161a'}]})
+        : send(response, 200, {nodes: [], edges: [{points, start: false, end: true}]});
+    }
     const path = resolve(siteRoot, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
     const contentType = mime[extname(path)];
     if (!path.startsWith(siteRoot + sep) || !contentType) {
@@ -764,6 +778,7 @@ try {
   await viewer.getByText('공유가 중지되었거나 사용할 수 없는 링크예요.', {exact: true}).waitFor({state: 'visible'});
   await renderedMathReader(browser, origin, browserErrors);
   await action(dialog, '닫기').click();
+  await testFigures(ownerPage);
   await addSubject(ownerPage);
 
   assert.deepEqual(browserErrors, [], 'browser JavaScript errors');
@@ -780,4 +795,66 @@ try {
   } finally {
     if (server.listening) await new Promise(resolve => server.close(resolve));
   }
+}
+
+async function testFigures(page) {
+  const source = page.locator('#view-source');
+  const figure = page.locator('#figure-dialog');
+  const toolbar = source.getByRole('region', {name: '그림 도구'});
+  const close = () => figure.getByRole('button', {name: '닫기', exact: true}).click();
+  const insert = async () => {
+    await figure.getByRole('button', {name: '노트에 넣기', exact: true}).click();
+    await figure.waitFor({state: 'hidden'});
+    await saveOwner(page);
+    return draft.board.sourceBlocks.find(block => block.title === '실험용 그림');
+  };
+  await page.locator('#tab-source').click();
+  await source.getByRole('button', {name: '그림 설명 추가', exact: true}).click();
+  await source.getByLabel('구역 제목').fill('실험용 그림');
+  await source.getByText('숫자로 범위 지정', {exact: true}).click();
+  const fields = source.locator('input[type="number"]');
+  for (const [index, value] of ['10', '10', '50', '50'].entries()) await fields.nth(index).fill(value);
+  await source.getByRole('button', {name: '범위 적용', exact: true}).click();
+
+  await toolbar.getByRole('button', {name: '이미지 그대로 넣기', exact: true}).click();
+  await figure.locator('img.figure-preview').waitFor();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    figure.getByRole('button', {name: 'JPG 저장', exact: true}).click(),
+  ]);
+  assert.equal(download.suggestedFilename(), '실험용 그림.jpg');
+  assert.deepEqual((await readFile(await download.path())).subarray(0, 3), Buffer.from([255, 216, 255]));
+  const photo = await insert();
+  assert.equal(photo.figure.kind, 'image');
+  const rect = photo.rect;
+  await page.locator('#tab-read').click();
+  await page.locator('#reading-figures img[alt="실험용 그림"]').waitFor();
+  await page.locator('#tab-source').click();
+
+  await toolbar.getByRole('button', {name: '편집 가능한 선으로 정리', exact: true}).click();
+  await figure.locator('.excalidraw canvas').first().waitFor();
+  const arrow = await insert();
+  assert.deepEqual(arrow.rect, rect);
+  assert.equal(arrow.figure.elements[0].type, 'arrow');
+  assert.equal(arrow.figure.elements[0].points.length, 3);
+  assert.equal(arrow.figure.elements[0].endArrowhead, 'arrow');
+  await toolbar.getByRole('button', {name: '그림 편집 · JPG 저장', exact: true}).click();
+  await figure.locator('.excalidraw canvas').first().waitFor();
+  await close();
+
+  await toolbar.getByRole('button', {name: '윤곽을 선으로 바꾸기', exact: true}).click();
+  await figure.locator('.excalidraw canvas').first().waitFor();
+  const trace = await insert();
+  assert.equal(trace.figure.elements[0].type, 'line');
+  assert.deepEqual(trace.figure.elements[0].points.at(-1), trace.figure.elements[0].points[0]);
+
+  await toolbar.getByRole('button', {name: '그래프 좌표 가져오기', exact: true}).click();
+  assert.equal(await figure.getByRole('link', {name: 'WebPlotDigitizer 열기'}).getAttribute('href'), 'https://automeris.io/wpd/');
+  await figure.getByLabel('좌표 CSV 가져오기').setInputFiles({
+    name: 'points.csv', mimeType: 'text/csv', buffer: Buffer.from('X,Y\n0,0\n1,3\n2,1\n'),
+  });
+  await figure.locator('.excalidraw canvas').first().waitFor();
+  const graph = await insert();
+  assert.deepEqual(graph.figure.elements.map(element => element.type).slice(0, 3), ['arrow', 'arrow', 'line']);
+  assert.equal(graph.figure.elements[2].points.length, 3);
 }

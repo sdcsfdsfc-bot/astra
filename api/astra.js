@@ -1,4 +1,4 @@
-import {authRequired, authRoute, failure, getSession, setSession, supabaseConfig} from '../server/supabase.js';
+import {authRequired, authRoute, failure, getSession, json, setSession, supabaseConfig} from '../server/supabase.js';
 import {notesRoute} from '../server/notes.js';
 import {publicationRoute, publicNoteRoute} from '../server/sharing.js';
 import {startGoogleLogin} from '../server/google-auth.js';
@@ -12,10 +12,11 @@ export async function handle(request, env = process.env) {
       }
       const route = url.searchParams.get('route') || '';
       const subjects = route === 'subjects';
+      const sessionCheck = route === 'session' && request.method === 'GET';
       const auth = /^auth\/(code|verify|google|logout)$/.exec(route);
       const note = /^notes(?:\/([a-z0-9-]{1,55})(?:\/(file|upload|transcribe|publication))?)?$/i.exec(route);
       const publicNote = /^public\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/(original))?$/i.exec(route);
-      if (!auth && !note && !publicNote && !subjects) return failure(404, '요청을 찾을 수 없어요.');
+      if (!auth && !note && !publicNote && !subjects && !sessionCheck) return failure(404, '요청을 찾을 수 없어요.');
       const config = supabaseConfig(env);
       if (publicNote) return await publicNoteRoute(request, config, publicNote[1], Boolean(publicNote[2]));
       if (auth?.[1] === 'google') return await startGoogleLogin(request, config, url);
@@ -28,7 +29,8 @@ export async function handle(request, env = process.env) {
         return session.rotated ? setSession(conflict, session.rotated) : conflict;
       }
       let response;
-      if (subjects) response = await createSubject(request, config, session);
+      if (sessionCheck) response = json({ok: true});
+      else if (subjects) response = await createSubject(request, config, session);
       else if (note[2] === 'publication') response = await publicationRoute(request, config, session, note[1]);
       else response = await notesRoute(request, env, config, session, note[1], note[2]);
       return session.rotated ? setSession(response, session.rotated) : response;
