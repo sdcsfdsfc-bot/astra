@@ -59,12 +59,12 @@
               <div class="editor-actions"><button class="btn compact" type="button" data-action="upload" id="source-upload" hidden>원본 업로드</button><button class="btn compact ai-btn" type="button" data-action="ai"><span data-icon="spark"></span> AI 전사</button></div>
             </header>
             <div class="tabs" role="tablist" aria-label="노트 보기">
-              <button class="tab" type="button" role="tab" aria-controls="view-board" data-tab="board" aria-selected="true"><span data-icon="board"></span> 보드</button>
-              <button class="tab" type="button" role="tab" aria-controls="view-source" data-tab="source" aria-selected="false"><span data-icon="file"></span> 원본 연결</button>
-              <button class="tab" type="button" role="tab" aria-controls="view-text" data-tab="text" aria-selected="false"><span data-icon="text"></span> 전사 편집</button>
-              <button class="tab" type="button" role="tab" aria-controls="view-read" data-tab="read" aria-selected="false"><span data-icon="eye"></span> 읽기</button>
+              <button class="tab" type="button" role="tab" id="tab-board" aria-controls="view-board" data-tab="board" aria-selected="true"><span data-icon="board"></span> 보드</button>
+              <button class="tab" type="button" role="tab" id="tab-source" aria-controls="view-source" data-tab="source" aria-selected="false" tabindex="-1"><span data-icon="file"></span> 원본 연결</button>
+              <button class="tab" type="button" role="tab" id="tab-text" aria-controls="view-text" data-tab="text" aria-selected="false" tabindex="-1"><span data-icon="text"></span> 전사 편집</button>
+              <button class="tab" type="button" role="tab" id="tab-read" aria-controls="view-read" data-tab="read" aria-selected="false" tabindex="-1"><span data-icon="eye"></span> 읽기</button>
             </div>
-            <div id="view-board" role="tabpanel">
+            <div id="view-board" role="tabpanel" aria-labelledby="tab-board">
               <div class="board-toolbar" id="board-toolbar">
                 <button type="button" class="btn compact" data-action="add-card"><span data-icon="plus"></span> 카드 추가</button>
                 <button type="button" class="btn compact mode-button" data-mode="select" aria-pressed="true"><span data-icon="pointer"></span> 이동</button>
@@ -75,8 +75,8 @@
               <p class="board-hint" id="board-hint" aria-live="polite">카드 상단을 끌어 옮기고, 연필 버튼으로 내용을 고쳐요.</p>
               <div class="board-scroll"><div id="board-stage"><div id="board-surface" aria-label="풀이 보드"><svg id="board-lines" width="750" height="475" viewBox="0 0 750 475" aria-hidden="true"></svg><div id="board-cards"></div></div></div></div>
             </div>
-            <div id="view-source" role="tabpanel" hidden><div id="source-links"></div></div>
-            <div id="view-text" role="tabpanel" hidden>
+            <div id="view-source" role="tabpanel" aria-labelledby="tab-source" hidden><div id="source-links"></div></div>
+            <div id="view-text" role="tabpanel" aria-labelledby="tab-text" hidden>
               <div class="transcript-tools" aria-label="전사 편집 도구">
                 <button type="button" class="btn compact" data-action="insert-transcript" data-template="heading">소제목</button>
                 <button type="button" class="btn compact" data-action="insert-transcript" data-template="inline">인라인 수식</button>
@@ -84,7 +84,7 @@
               </div>
               <label for="transcript" class="visually-hidden">전사 노트</label><textarea id="transcript" spellcheck="false" maxlength="100000" placeholder="손필기를 옮겨 적거나 AI가 전사한 결과를 붙여넣으세요."></textarea>
             </div>
-            <div id="view-read" role="tabpanel" hidden>
+            <div id="view-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
               <nav id="reading-outline" class="reading-outline" aria-label="전사 목차" hidden></nav>
               <article id="reading" class="reading"></article>
               <nav id="reading-sources" class="reading-outline" aria-label="원본 연결 블록" hidden></nav>

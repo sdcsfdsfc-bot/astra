@@ -731,9 +731,10 @@ cardForm.addEventListener('submit',ev=>{
   cardDialog.close();renderBoard();dirty();
 });
 document.querySelector('.tabs').addEventListener('keydown',ev=>{
-  if(ev.key!=='ArrowLeft'&&ev.key!=='ArrowRight')return;
+  if(!['ArrowLeft','ArrowRight','Home','End'].includes(ev.key))return;
   const idx=tabs.indexOf(state.tab);
-  const next=tabs[(idx+tabs.length+(ev.key==='ArrowRight'?1:-1))%tabs.length];
+  const step=(idx+tabs.length+(ev.key==='ArrowRight'?1:-1))%tabs.length;
+  const next=tabs[ev.key==='Home'?0:ev.key==='End'?tabs.length-1:step];
   ev.preventDefault();setTab(next);document.querySelector('[data-tab="'+next+'"]').focus();
 });
 document.addEventListener('click',async ev=>{

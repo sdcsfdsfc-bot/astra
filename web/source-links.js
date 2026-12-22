@@ -354,7 +354,11 @@
       });
       figure.append(image, outline, corner, target);
       const tools = element('div', 'sl-actions');
-      tools.append(start, cancel, clear);
+      const open = element('a', 'btn compact', '사진 크게 열기');
+      open.href = url.toString();
+      open.target = '_blank';
+      open.rel = 'noopener noreferrer';
+      tools.append(start, cancel, clear, open);
       panel.append(figure, tools, hint, manual);
       image.src = url.toString();
       refresh();
@@ -520,11 +524,21 @@
         change(note);
       });
       const actions = element('div', 'sl-actions');
+      const copy = button(selected.type === 'math'?'LaTeX 복사':'내용 복사', async () => {
+        if (!body.value.trim()) return;
+        try {
+          await navigator.clipboard.writeText(selected.type==='math' ? window.AstraMarkup.mathSource(body.value) : body.value);
+          announce('구역 내용을 복사했어요.');
+        } catch {
+          body.focus();body.select();
+          announce('선택한 구역 내용을 복사해 주세요.');
+        }
+      });
       const before = button('앞으로', () => moveBlock(note, selected, -1), 'btn compact sl-earlier');
       before.disabled = index === 0;
       const after = button('뒤로', () => moveBlock(note, selected, 1), 'btn compact sl-later');
       after.disabled = index === blocks.length - 1;
-      actions.append(before, after, button('구역 삭제', () => removeBlock(note, selected)));
+      actions.append(before, after, copy, button('구역 삭제', () => removeBlock(note, selected)));
       edit.append(fields, label(selected.type === 'math' ? 'LaTeX 수식' : (selected.type === 'figure' ? '그림 설명' : '내용'), body));
       if (selected.type === 'math') {
         const symbols = element('div', 'sl-actions sl-math-tools');

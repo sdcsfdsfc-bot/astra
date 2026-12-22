@@ -174,6 +174,7 @@ function showSections(blocks, original, used) {
     const text = typeof block.body === 'string' ? block.body.trim() : '';
     if (block.type === 'math' && text && window.AstraMarkup?.math) {
       const formula = node('div', '', 'math-block');
+      formula.tabIndex = 0;
       const tex = window.AstraMarkup.mathSource(text);
       window.AstraMarkup.math(formula, tex, true);
       body.append(formula);

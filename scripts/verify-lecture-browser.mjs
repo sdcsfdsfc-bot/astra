@@ -370,12 +370,24 @@ async function reviewCropDraft(page, source) {
 
 async function editAndAnchor(page) {
   const source = await sourceSection(page);
+  const sourceTab=page.getByRole('tab',{name:'원본 연결',exact:true});
+  await sourceTab.press('End');
+  await page.getByRole('tabpanel',{name:'읽기',exact:true}).waitFor({state:'visible'});
+  await page.getByRole('tab',{name:'읽기',exact:true}).press('Home');
+  await page.getByRole('tabpanel',{name:'보드',exact:true}).waitFor({state:'visible'});
+  await page.getByRole('tab',{name:'보드',exact:true}).press('ArrowRight');
+  await source.waitFor({state:'visible'});
   await action(source, '수식 추가').click();
   await source.getByLabel('구역 제목').fill(mathTitle);
   await action(source, '분수').click();
   assert.equal(await source.getByLabel('LaTeX 수식').inputValue(), '\\frac{a}{b}');
   await source.getByLabel('LaTeX 수식').fill(initialMath);
   assert.equal(await source.locator('.sl-math-preview').innerText(), initialMath);
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable:true, value:{async writeText(value){document.body.dataset.testMathCopy=value;}},
+  }));
+  await action(source, 'LaTeX 복사').click();
+  await page.waitForFunction(formula => document.body.dataset.testMathCopy===formula,initialMath);
   assert.equal(await action(source, '선택 구역 AI 초안').isEnabled(), false);
 
   await action(source, '사진에서 범위 지정').click();
