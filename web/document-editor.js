@@ -12,8 +12,9 @@ async function encodeCanvas(canvas) {
   throw new Error('전사할 쪽의 이미지가 커요. 범위를 좁혀 다시 시도해 주세요.');
 }
 
-async function imageFromCanvas(source, region) {
-  const area = window.AstraSourceDraft.cropBounds(source.width, source.height, region);
+async function imageFromSource(source, region) {
+  const width = source.naturalWidth || source.width, height = source.naturalHeight || source.height;
+  const area = window.AstraSourceDraft.cropBounds(width, height, region);
   const canvas = document.createElement('canvas');
   const scale = Math.min(1, 1900 / Math.max(area.width, area.height));
   canvas.width = Math.max(1, Math.round(area.width * scale));
@@ -22,6 +23,20 @@ async function imageFromCanvas(source, region) {
   context.fillStyle = '#fff';
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(source, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
+  return {image: await encodeCanvas(canvas), width: canvas.width, height: canvas.height};
+}
+
+async function imageFromPdf(page, region) {
+  const base = page.getViewport({scale: 1});
+  const scale = Math.min(6, 1900 / Math.max(base.width * region.w, base.height * region.h));
+  const viewport = page.getViewport({scale});
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(viewport.width * region.w));
+  canvas.height = Math.max(1, Math.round(viewport.height * region.h));
+  await page.render({
+    canvas, canvasContext: canvas.getContext('2d', {alpha: false}), viewport,
+    transform: [1, 0, 0, 1, -viewport.width * region.x, -viewport.height * region.y],
+  }).promise;
   return {image: await encodeCanvas(canvas), width: canvas.width, height: canvas.height};
 }
 
@@ -220,6 +235,10 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
   }
 
+  function captureRecognition(crop = fullPage) {
+    return pdfPage ? imageFromPdf(pdfPage, crop) : imageFromSource(imageSource, crop);
+  }
+
   function mayClose() {
     return ![...drafts].some(([key, value]) => value !== (savedPages.get(key) || ''))
       || window.confirm('아직 저장하지 않은 쪽이 있어요. 전사 화면을 닫을까요?');
@@ -339,7 +358,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       });
     }
     if (signal.aborted) { void ocr.terminate(); return {body: '', lines: []}; }
-    const {image, width, height} = await imageFromCanvas(canvas, crop || fullPage);
+    const {image, width, height} = await captureRecognition(crop);
     const {data} = await ocr.recognize(image, {}, {blocks: true});
     const lines = (data.blocks || []).flatMap(block => block.paragraphs.flatMap(paragraph => paragraph.lines)).flatMap(line => {
       const {x0, y0, x1, y1} = line.bbox;
@@ -351,7 +370,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
 
   async function readHandwriting(crop) {
     setMessage('원본의 글자와 수식을 읽는 중…');
-    const {image} = await imageFromCanvas(canvas, crop || fullPage);
+    const {image} = await captureRecognition(crop);
     const {body} = await requestRecognition(image, signal);
     return body.replace(/^\x60{3}(?:markdown|md)?[ \t]*\r?\n/i, '').replace(/\r?\n\x60{3}\s*$/, '');
   }
@@ -442,7 +461,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       pdfjs.GlobalWorkerOptions.workerSrc = '/pdf/pdf.worker.mjs';
       loadingTask = pdfjs.getDocument({
         data: new Uint8Array(await original.arrayBuffer()), isEvalSupported: false, enableXfa: false, useWasm: false,
-        cMapUrl: '/pdf/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf/standard_fonts/',
+        canvasMaxAreaInBytes: 64_000_000, cMapUrl: '/pdf/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf/standard_fonts/',
       });
       document = await loadingTask.promise;
       count = document.numPages;

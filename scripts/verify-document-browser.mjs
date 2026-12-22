@@ -20,6 +20,18 @@ const types = {'.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'tex
   '.wasm': 'application/wasm'};
 const errors = [];
 let visionBytes = 0;
+let visionShape;
+
+function jpegShape(image) {
+  for (let offset = 2; offset + 8 < image.length;) {
+    const marker = image.readUInt16BE(offset);
+    if (marker === 0xffc0 || marker === 0xffc2) {
+      return [image.readUInt16BE(offset + 7), image.readUInt16BE(offset + 5)];
+    }
+    offset += 2 + image.readUInt16BE(offset + 2);
+  }
+  return [];
+}
 
 function samplePdf() {
   const stream = value => '<< /Length ' + value.length + ' >>\nstream\n' + value + '\nendstream';
@@ -76,6 +88,7 @@ const server = createServer(async (request, response) => {
       assert.deepEqual(image.subarray(0, 3), Buffer.from([255, 216, 255]));
       assert.ok(image.length < 2_000_000);
       visionBytes = image.length;
+      visionShape = jpegShape(image);
       return send({body: pageDraft});
     }
     const file = resolve(site, '.' + (url.pathname === '/' ? '/index.html' : url.pathname));
@@ -132,6 +145,11 @@ try {
   await dialog.getByRole('button', {name: '다음 쪽'}).click();
   await dialog.getByRole('button', {name: 'PDF 텍스트 읽기'}).click();
   await waitStatus('이 쪽에는 PDF 텍스트가 없어요.');
+  await dialog.getByRole('button', {name: '구역 선택'}).click();
+  const cropArea = await canvas.boundingBox();
+  await canvas.click({position: {x: cropArea.width * .14, y: cropArea.height * .09}});
+  await canvas.click({position: {x: cropArea.width * .67, y: cropArea.height * .28}});
+  await waitStatus('선택한 구역만 인식해요.');
   await dialog.getByRole('button', {name: '손글씨·수식 인식'}).click();
   await page.waitForFunction(expected => document.querySelector('[data-doc=editor]').value === expected, pageDraft);
   await dialog.getByRole('button', {name: '수식 미리보기'}).click();
@@ -143,6 +161,7 @@ try {
   await waitStatus('2쪽 전사를 노트에 저장했어요.');
   assert.deepEqual(note.board.sourceBlocks.map(block => [block.page, block.body]), [[1, 'PAGE로 고친 글자'], [2, '수식 $y=x^2$']]);
   assert.ok(visionBytes > 0);
+  assert.ok(visionShape[0] > visionShape[1] * 2 && visionShape[0] > 1000, 'Vision receives a fresh high-resolution crop, not the full page.');
   await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
   await dialog.getByRole('button', {name: '범위 변환'}).click();
   await waitStatus('기존 초안 2쪽 유지');
