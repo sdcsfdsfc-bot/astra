@@ -52,8 +52,8 @@
       && finalUrl.pathname.startsWith('/storage/v1/object/sign/astra-originals/'));
   }
 
-  async function fetchOriginal(attachment) {
-    if (!sourceTypes.has(attachment?.type)) throw new Error(unsupportedSource);
+  async function fetchOriginal(attachment, accepted = sourceTypes) {
+    if (!accepted.has(attachment?.type)) throw new Error(unsupportedSource);
     if (typeof attachment.url !== 'string' || !attachment.url) throw new Error(missingSource);
     try {
       const response = await fetch(ownAttachmentUrl(attachment.url), {
@@ -65,7 +65,7 @@
         throw new Error(missingSource);
       }
       const blob = await response.blob();
-      if (!sourceTypes.has(blob.type.split(';')[0].trim().toLowerCase()) || !blob.size || blob.size > maxSourceBytes) {
+      if (!accepted.has(blob.type.split(';')[0].trim().toLowerCase()) || !blob.size || blob.size > maxSourceBytes) {
         throw new Error(missingSource);
       }
       return blob;
@@ -140,5 +140,5 @@
     }
   }
 
-  window.AstraSourceDraft = {crop, cropBounds};
+  window.AstraSourceDraft = {crop, cropBounds, fetchOriginal};
 })();

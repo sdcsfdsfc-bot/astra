@@ -53,7 +53,7 @@
           <section class="panel editor-panel" aria-labelledby="editor-label">
             <header class="panel-top">
               <div class="panel-title"><span class="section-icon board-color" data-icon="board"></span><h2 id="editor-label">풀이 노트</h2></div>
-              <div class="editor-actions"><button class="btn compact" type="button" data-action="upload" id="source-upload" hidden>원본 업로드</button><button class="btn compact ai-btn" type="button" data-action="ai"><span data-icon="spark"></span> AI 전사</button></div>
+              <div class="editor-actions"><button class="btn compact" type="button" data-action="upload" id="source-upload" hidden>원본 업로드</button><button class="btn compact ai-btn" type="button" data-action="document" id="open-document" hidden><span data-icon="spark"></span> 문서 전사</button><button class="btn compact ai-btn" type="button" data-action="ai" id="open-ai-original"><span data-icon="spark"></span> AI 전사</button></div>
             </header>
             <div class="tabs" role="tablist" aria-label="노트 보기">
               <button class="tab" type="button" role="tab" id="tab-board" aria-controls="view-board" data-tab="board" aria-selected="true"><span data-icon="board"></span> 보드</button>
@@ -84,6 +84,7 @@
             <div id="view-read" role="tabpanel" aria-labelledby="tab-read" tabindex="0" hidden>
               <nav id="reading-outline" class="reading-outline" aria-label="전사 목차" hidden></nav>
               <article id="reading" class="reading"></article>
+              <div id="reading-document" class="reading" aria-label="쪽별 전사" hidden></div>
               <div id="reading-figures" aria-label="정리한 그림" hidden></div>
               <nav id="reading-sources" class="reading-outline" aria-label="원본 연결 블록" hidden></nav>
             </div>
@@ -103,6 +104,69 @@
   <div class="figure-stage"></div>
   <p class="figure-status" role="status"></p>
   <div class="figure-actions"></div>
+</dialog>
+<dialog id="document-dialog" aria-labelledby="document-dialog-title">
+  <header class="doc-dialog-header">
+    <div>
+      <h2 id="document-dialog-title">문서 전사</h2>
+      <p data-doc="title" class="doc-filename"></p>
+    </div>
+    <button class="btn compact" type="button" data-doc="close" autofocus>닫기</button>
+  </header>
+  <div class="doc-layout">
+    <section class="doc-original" aria-label="전사 원본">
+      <div class="doc-toolbar">
+        <h3>원본</h3>
+        <button type="button" class="btn compact" data-doc="previous" aria-label="이전 쪽">‹</button>
+        <input type="number" min="1" step="1" value="1" data-doc="page" aria-label="쪽 번호">
+        <span data-doc="count"></span>
+        <button type="button" class="btn compact" data-doc="next" aria-label="다음 쪽">›</button>
+        <button type="button" class="btn compact" data-doc="pick" aria-pressed="false">구역 선택</button>
+      </div>
+      <div class="doc-paper">
+        <div class="doc-canvas-frame">
+          <canvas width="1" height="1" data-doc="canvas" aria-label="현재 쪽 원본"></canvas>
+          <div data-doc="overlay" class="doc-crop" hidden></div>
+        </div>
+      </div>
+    </section>
+    <section class="doc-draft" aria-label="전사 초안">
+      <div class="doc-toolbar">
+        <h3>전사 초안</h3>
+        <span data-doc="saved" class="doc-save-state"></span>
+        <button type="button" class="btn compact" data-doc="preview" aria-pressed="false">수식 미리보기</button>
+      </div>
+      <div class="doc-recognition">
+        <button type="button" class="btn compact" data-doc="extract">PDF 텍스트 읽기</button>
+        <button type="button" class="btn compact" data-doc="printed">인쇄 글자 OCR</button>
+        <button type="button" class="btn compact" data-doc="recognize">손글씨·수식 인식</button>
+        <label class="btn compact doc-import">PAGE XML 가져오기<input type="file" accept=".xml,application/xml,text/xml" data-doc="xml"></label>
+      </div>
+      <p data-doc="guide" class="doc-guide"></p>
+      <details data-doc="range" class="doc-range" hidden>
+        <summary>여러 쪽 읽기</summary>
+        <div class="doc-range-inputs">
+          <label>시작 쪽 <input data-doc="first" type="number" min="1" step="1" value="1"></label>
+          <label>마지막 쪽 <input data-doc="last" type="number" min="1" step="1" value="1"></label>
+          <label>방식 <select data-doc="method"><option value="text">PDF 텍스트</option><option value="printed">인쇄 글자 OCR</option><option value="vision">손글씨·수식 인식</option></select></label>
+          <button type="button" class="btn compact" data-doc="convert">범위 변환</button>
+          <button type="button" class="btn compact" data-doc="stop" hidden>변환 중단</button>
+        </div>
+      </details>
+      <textarea data-doc="editor" aria-label="이 쪽의 전사 내용" maxlength="100000" spellcheck="false" placeholder="글과 수식을 인식한 뒤 원본을 보며 고칠 수 있어요."></textarea>
+      <article data-doc="preview-output" class="reading doc-preview" hidden></article>
+      <div class="doc-review">
+        <span data-doc="uncertain-count"></span>
+        <button class="btn compact" type="button" data-doc="uncertain">다음 판독 확인</button>
+      </div>
+    </section>
+  </div>
+  <footer class="doc-dialog-footer">
+    <p role="status" data-doc="status"></p>
+    <button class="btn" type="button" data-doc="export-all">문서 Markdown 저장</button>
+    <button class="btn" type="button" data-doc="download">쪽 Markdown 저장</button>
+    <button class="btn primary" type="button" data-doc="apply">이 쪽 저장</button>
+  </footer>
 </dialog>
 <dialog id="subject-dialog" aria-labelledby="subject-dialog-title">
   <form id="subject-form">

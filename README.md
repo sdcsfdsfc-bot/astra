@@ -121,6 +121,28 @@ npm run build
 npm run validate
 ```
 
+## PDF와 사진 전사
+
+원본을 올린 노트에서 **문서 전사**를 누릅니다. 페이지를 골라 왼쪽 원본과 오른쪽 초안을 함께 확인하고, **수식 미리보기**와 **다음 판독 확인**으로 내용을 검토합니다. **여러 쪽 읽기**는 선택한 PDF 페이지 범위의 초안을 만들며, 이미 편집한 쪽은 그대로 유지합니다.
+
+| 도구 | 입력과 결과 |
+| --- | --- |
+| PDF 텍스트 읽기 | PDF 안에 저장된 텍스트를 브라우저에서 가져옵니다. 스캔만 있는 쪽에는 텍스트 층이 없을 수 있습니다. |
+| 인쇄 글자 OCR | Tesseract.js가 브라우저에서 한글과 영어 인쇄 글자를 읽습니다. |
+| 손글씨·수식 인식 | 활성화된 영상 모델에 선택한 쪽 또는 구역의 이미지 한 장을 보내고, 검토할 Markdown과 LaTeX를 받습니다. |
+| PAGE XML 가져오기 | eScriptorium이 전사한 쪽을 PAGE XML로 내보낸 뒤 현재 쪽에 가져옵니다. |
+
+**이 쪽 저장**은 페이지에 연결된 전사 블록을 만들고, 같은 쪽을 다시 저장하면 기존 내용을 갱신합니다. **문서 Markdown 저장**으로 현재 검토 중인 초안과 저장한 쪽을 함께 받을 수 있습니다.
+
+새 데이터베이스 설정은 필요하지 않습니다. 기존 OpenAI 전사 연동은 `OPENAI_API_KEY`와 `ASTRA_AI_USER_ID`를 사용합니다. 운영자가 vLLM에서 실행하는 Qwen 같은 OpenAI 호환 비전 모델을 연결할 때는 Vercel에 아래 값을 설정합니다.
+
+| 환경 변수 | 값 |
+| --- | --- |
+| `ASTRA_VISION_URL` | HTTPS 추론 서버의 `/v1/chat/completions` 전체 주소 |
+| `ASTRA_VISION_MODEL` | 서버에 등록된 이미지 입력 지원 모델 이름 |
+| `ASTRA_VISION_API_KEY` | 추론 서버용 인증 키 |
+| `ASTRA_AI_USER_ID` | AI 전사를 사용할 Supabase 계정의 사용자 ID |
+
 - [Cloudflare Workers와 GitHub 연결](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/)
 - [Workers Builds 토큰 설정](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token)
 - [Cloudflare Access로 Worker 보호](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)

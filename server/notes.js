@@ -1,5 +1,5 @@
 import {validBoard} from '../worker/board.js';
-import {imageDataUrl, requestTranscription, selectedRegion} from '../worker/region.js';
+import {imageDataUrl, requestTranscription, selectedRegion, transcriptionProvider} from '../worker/region.js';
 import {readFile} from 'node:fs/promises';
 import {failure, json, streamJson, supabase} from './supabase.js';
 import {listSubjects} from './subjects.js';
@@ -111,9 +111,13 @@ async function fileRoute(request, config, requestSupabase, owner, row, action) {
 
 async function transcribe(request, env, requestSupabase, row) {
   if(!row.attachment_key && row.id!=='frobenius') return failure(400,'필기 이미지를 먼저 올려 주세요.');
-  if(row.attachment_key && !row.attachment_type?.startsWith('image/')) return failure(415,'직접 변환은 이미지 원본을 지원해요. PDF는 원하는 페이지를 이미지로 저장해 주세요.');
+  const pdf = row.attachment_type === 'application/pdf';
+  if (row.attachment_key && !pdf && !row.attachment_type?.startsWith('image/')) {
+    return failure(415, 'PDF나 이미지 형식의 필기 원본을 올려 주세요.');
+  }
   const region = await selectedRegion(request);
   if (region instanceof Response) return region;
+  if (pdf && region?.kind !== 'page') return failure(415, '필기 문서에서 전사할 쪽을 선택해 주세요.');
   if (region) return requestTranscription(env, region);
   const file=row.attachment_key && await requestSupabase(STORAGE + '/' + BUCKET + '/' + row.attachment_key);
   if(row.attachment_key && !file.ok) return failure(404,'필기 이미지를 찾을 수 없어요.');
@@ -124,7 +128,7 @@ async function transcribe(request, env, requestSupabase, row) {
 export async function notesRoute(request, env, config, session, id, action) {
   const owner = session.user.id;
   const account = {id: owner, email: session.user.email};
-  const aiAvailable = Boolean(env.OPENAI_API_KEY && env.ASTRA_AI_USER_ID === owner);
+  const aiAvailable = env.ASTRA_AI_USER_ID === owner && Boolean(transcriptionProvider(env));
   const requestSupabase = (path, options) => supabase(config, path, {...options, token: session.token});
   const filter = {owner_id: 'eq.' + owner};
   const method = request.method;

@@ -5,6 +5,7 @@ const CROP_PROMPTS = {
   text: '선택한 손필기 영역의 글만 읽어서 원문 언어와 줄 순서대로 전사해 주세요. 부호와 띄어쓰기, 수식의 첨자를 보존하세요. 수식에는 LaTeX를 쓰고 인라인 수식은 $...$로 묶으세요. 흐리거나 잘린 부분에는 [판독 확인]을 적고 내용을 추측하거나 설명을 추가하지 마세요. 코드 펜스 없이 초안만 주세요.',
   math: '선택한 영역의 수식만 보이는 순서대로 LaTeX로 전사해 주세요. 부호, 위첨자, 아래첨자, 줄 순서와 정렬을 유지하세요. 여러 줄은 aligned 환경을 사용하세요. 불명확하거나 잘린 부분은 \\text{[판독 확인]}으로 적으세요. 계산을 이어 풀거나 고치지 마세요. 달러 기호, 표시 수식 구분자, 코드 펜스, 설명 없이 LaTeX 본문만 주세요.',
   figure: '선택한 그림 영역에 보이는 글자, 기호와 숫자를 원문 그대로 적어 주세요. 위치나 연결선이 분명하게 보일 때는 짧은 문장으로 관계를 덧붙이세요. 원문에 없는 설명은 추가하지 말고, 흐리거나 잘린 표식에는 [판독 확인]이라고 적으세요. 코드 펜스 없이 초안만 주세요.',
+  page: '필기 또는 인쇄 페이지를 원문의 언어와 순서대로 전사하세요. 제목, 본문, 목록, 풀이 단계와 줄바꿈을 보존하세요. 수식은 부호, 첨자, 정렬과 식 번호까지 보고 인라인 $...$ 또는 독립 $$...$$ LaTeX로 옮기세요. 여러 단은 각 단의 읽는 순서대로, 여백 메모는 해당 섹션 뒤에 적으세요. 모르는 글자나 기호는 [판독 확인]으로 표시하세요. 원문에 없는 풀이와 해석을 추가하지 마세요. 출력 전체를 코드 펜스로 감싸지 마세요.',
 };
 
 function reply(value, status = 200) {
@@ -96,20 +97,22 @@ function bareMath(text) {
 
 export async function requestTranscription(env, {image, kind}) {
   const prompt = kind ? CROP_PROMPTS[kind] : TRANSCRIBE;
+  const provider = transcriptionProvider(env);
+  if (!provider) return fail(503, '손글씨 인식 연결 설정을 확인해 주세요.');
+  const content = provider.chat
+    ? [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: image}}]
+    : [{type: 'input_text', text: prompt}, {type: 'input_image', image_url: image, detail: 'high'}];
+  const messages = [{role: 'user', content}];
+  const payload = provider.chat ? {messages, max_tokens: 5000} : {input: messages, store: false, max_output_tokens: 5000};
   let answer;
   try {
-    answer = await fetch('https://api.openai.com/v1/responses', {
+    answer = await fetch(provider.url, {
       method: 'POST',
-      headers: {authorization: 'Bearer ' + env.OPENAI_API_KEY, 'content-type': 'application/json'},
+      headers: {authorization: 'Bearer ' + provider.key, 'content-type': 'application/json'},
       body: JSON.stringify({
-        model: env.OPENAI_VISION_MODEL || 'gpt-4.1-mini',
-        store: false,
-        max_output_tokens: 5000,
-        input: [{role: 'user', content: [
-          {type: 'input_text', text: prompt},
-          {type: 'input_image', image_url: image, detail: 'high'},
-        ]}],
+        model: provider.model, ...payload,
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(70000),
     });
   } catch {
@@ -117,8 +120,30 @@ export async function requestTranscription(env, {image, kind}) {
   }
   if (!answer.ok) return fail(502, 'AI에서 전사 결과를 받지 못했어요. 연결 설정과 사용량을 확인해 주세요.');
   const data = await answer.json().catch(() => null);
-  const text = (data?.output || []).flatMap(item => item.content || [])
-    .filter(part => part.type === 'output_text').map(part => part.text).join('\n').trim();
+  const choice = data?.choices?.[0];
+  if (data?.status === 'incomplete' || choice?.finish_reason === 'length') {
+    return fail(422, '전사가 페이지 끝까지 완료되지 않았어요. 더 작은 구역으로 나눠 진행해 주세요.');
+  }
+  const result = provider.chat ? choice?.message?.content : (data?.output || []).flatMap(item => item.content || [])
+    .filter(part => part.type === 'output_text').map(part => part.text).join('\n');
+  const text = typeof result === 'string' ? result.trim() : '';
   const body = kind === 'math' ? bareMath(text) : text;
   return body ? reply({body}) : fail(502, '전사 결과가 비어 있어요. 입력 이미지를 확인해 주세요.');
+}
+
+export function transcriptionProvider(env) {
+  if (env.ASTRA_VISION_URL) {
+    try {
+      const endpoint = new URL(env.ASTRA_VISION_URL);
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+          || !endpoint.pathname.endsWith('/chat/completions') || !env.ASTRA_VISION_MODEL || !env.ASTRA_VISION_API_KEY) return null;
+      return {url: endpoint.href, model: env.ASTRA_VISION_MODEL, key: env.ASTRA_VISION_API_KEY, chat: true};
+    } catch {
+      return null;
+    }
+  }
+  if (env.OPENAI_API_KEY) {
+    return {url: 'https://api.openai.com/v1/responses', model: env.OPENAI_VISION_MODEL || 'gpt-4.1-mini', key: env.OPENAI_API_KEY};
+  }
+  return null;
 }

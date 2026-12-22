@@ -58,6 +58,7 @@ jobs:
       - run: npm install --no-save --package-lock=false playwright@1.62.1 katex@0.19.1
       - run: npx playwright install --with-deps chromium
       - run: npm run build:vercel && node scripts/verify-lecture-browser.mjs
+      - run: node scripts/verify-document-browser.mjs
   figure-recognition:
     runs-on: ubuntu-latest
     timeout-minutes: 8

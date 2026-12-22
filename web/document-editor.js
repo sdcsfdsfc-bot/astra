@@ -1,0 +1,411 @@
+import {pageSections, readPageXml, textFromPdf} from './document-formats.js';
+
+const pdfType = 'application/pdf';
+const fullPage = {x: 0, y: 0, w: 1, h: 1};
+const maxPageLength = 100_000;
+
+async function encodeCanvas(canvas) {
+  for (const quality of [.93, .82, .69]) {
+    const image = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (image && image.size <= 2_000_000) return image;
+  }
+  throw new Error('전사할 쪽의 이미지가 커요. 범위를 좁혀 다시 시도해 주세요.');
+}
+
+async function imageFromCanvas(source, region) {
+  const area = window.AstraSourceDraft.cropBounds(source.width, source.height, region);
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 1900 / Math.max(area.width, area.height));
+  canvas.width = Math.max(1, Math.round(area.width * scale));
+  canvas.height = Math.max(1, Math.round(area.height * scale));
+  const context = canvas.getContext('2d', {alpha: false});
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(source, area.x, area.y, area.width, area.height, 0, 0, canvas.width, canvas.height);
+  return encodeCanvas(canvas);
+}
+
+function saveMarkdown(title, label, body) {
+  const url = URL.createObjectURL(new Blob([body + '\n'], {type: 'text/markdown;charset=utf-8'}));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = (title || 'Astra').replace(/[\\/:*?"<>|]/g, '_').slice(0, 120) + '-' + label + '.md';
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+export async function openDocument({dialog, attachment, title, initialPage, savedPages, canRecognize, requestRecognition, apply}) {
+  if (dialog.open) return;
+  const field = id => dialog.querySelector('[data-doc="' + id + '"]');
+  const headings = field('title'), canvas = field('canvas'), overlay = field('overlay'), pick = field('pick');
+  const number = field('page'), editor = field('editor'), preview = field('preview-output');
+  const status = field('status'), savedStatus = field('saved');
+  const close = field('close'), xml = field('xml'), renderButton = field('preview');
+  const takeText = field('extract'), printed = field('printed'), recognize = field('recognize');
+  const previous = field('previous'), next = field('next'), confirm = field('apply'), download = field('download');
+  const warning = field('uncertain'), warningCount = field('uncertain-count');
+  const range = field('range'), firstPage = field('first'), lastPage = field('last'), method = field('method');
+  const convertRange = field('convert'), stop = field('stop'), exportAll = field('export-all');
+  const regions = new Map(), drafts = new Map(savedPages);
+  const scope = new AbortController();
+  const {signal} = scope;
+  const pdf = attachment.type === pdfType;
+  let loadingTask, document, pdfPage, photoUrl, first, picking, imageSource, renderTask, ocr;
+  let count = 0, page = 1, busy = true;
+  let batching = false, stopRequested = false;
+
+  const listen = (node, event, fn) => node.addEventListener(event, fn, {signal});
+  const setMessage = message => { status.textContent = message; };
+  const usePreview = enabled => {
+    renderButton.setAttribute('aria-pressed', String(enabled));
+    editor.hidden = enabled;
+    preview.hidden = !enabled;
+    if (enabled) window.AstraMarkup.render(preview, editor.value);
+  };
+  const currentText = () => drafts.get(page) || '';
+  const refresh = () => {
+    previous.disabled = busy || page <= 1;
+    next.disabled = busy || page >= count;
+    number.disabled = busy || count <= 1;
+    takeText.hidden = !pdf;
+    takeText.disabled = busy || !pdfPage;
+    recognize.disabled = busy || !canRecognize || !count;
+    pick.disabled = busy || !count;
+    printed.disabled = busy || !count;
+    xml.disabled = busy || !count;
+    editor.disabled = busy || !count;
+    confirm.disabled = busy || !count || currentText() === (savedPages.get(page) || '');
+    download.disabled = busy || !currentText().trim();
+    range.hidden = !pdf || count < 2;
+    firstPage.max = lastPage.max = String(count || 1);
+    for (const control of [firstPage, lastPage, method, convertRange]) control.disabled = busy;
+    method.querySelector('[value=vision]').disabled = !canRecognize;
+    stop.hidden = !batching;
+    exportAll.disabled = busy || ![...drafts.values()].some(text => text.trim());
+    const uncertain = currentText().match(/\[판독 확인\]/g)?.length || 0;
+    warning.disabled = !uncertain || busy;
+    warningCount.textContent = uncertain ? '판독 확인 ' + uncertain + '곳' : '';
+    savedStatus.textContent = savedPages.has(page) ? (confirm.disabled ? '저장한 전사' : '수정 중')
+      : currentText() ? '검토 중인 초안' : '';
+    number.value = String(page);
+    number.max = String(count || 1);
+    field('count').textContent = count ? '/ ' + count + '쪽' : '';
+  };
+
+  function placeRegion() {
+    const region = regions.get(page);
+    overlay.hidden = !region;
+    pick.setAttribute('aria-pressed', String(Boolean(region)));
+    pick.textContent = region ? '쪽 전체로' : '구역 선택';
+    if (!region) return;
+    Object.assign(overlay.style, {
+      left: region.x * 100 + '%', top: region.y * 100 + '%',
+      width: region.w * 100 + '%', height: region.h * 100 + '%',
+    });
+  }
+
+  function stopPicking() {
+    picking = false;
+    first = null;
+    canvas.classList.remove('is-picking');
+    pick.setAttribute('aria-pressed', 'false');
+  }
+
+  async function work(operation) {
+    if (busy || signal.aborted) return;
+    busy = true;
+    refresh();
+    dialog.setAttribute('aria-busy', 'true');
+    try {
+      await operation();
+    } catch (error) {
+      if (!signal.aborted) setMessage(error.message || '작업을 마치지 못했어요. 다시 시도해 주세요.');
+    } finally {
+      busy = false;
+      if (!signal.aborted) {
+        dialog.removeAttribute('aria-busy');
+        refresh();
+      }
+    }
+  }
+
+  async function showPage(target) {
+    if (!Number.isInteger(target) || target < 1 || target > count) return;
+    stopPicking();
+    const context = canvas.getContext('2d', {alpha: false});
+    if (pdf) {
+      const upcoming = await document.getPage(target);
+      const viewport = upcoming.getViewport({scale: 1});
+      const sized = upcoming.getViewport({scale: Math.min(3, 1900 / Math.max(viewport.width, viewport.height))});
+      canvas.width = Math.ceil(sized.width);
+      canvas.height = Math.ceil(sized.height);
+      renderTask = upcoming.render({canvas, canvasContext: context, viewport: sized});
+      await renderTask.promise;
+      if (pdfPage !== upcoming) pdfPage?.cleanup();
+      pdfPage = upcoming;
+    } else {
+      const scale = Math.min(1, 1900 / Math.max(imageSource.naturalWidth, imageSource.naturalHeight));
+      canvas.width = Math.max(1, Math.round(scale * imageSource.naturalWidth));
+      canvas.height = Math.max(1, Math.round(scale * imageSource.naturalHeight));
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(imageSource, 0, 0, canvas.width, canvas.height);
+    }
+    page = target;
+    editor.value = currentText();
+    field('guide').textContent = canRecognize
+      ? '인쇄 글자는 이 브라우저에서 처리해요. 손글씨·수식 인식은 선택한 쪽이나 구역을 연결된 AI에 전송해요.'
+      : '인쇄 글자는 이 브라우저에서 읽어요. 손글씨는 AI 모델을 연결하거나 eScriptorium의 PAGE XML을 가져올 수 있어요.';
+    placeRegion();
+    usePreview(!preview.hidden);
+    refresh();
+    setMessage('');
+  }
+
+  function setText(value) {
+    if (value.length > maxPageLength) throw new Error('쪽의 전사 내용이 너무 길어요.');
+    editor.value = value;
+    drafts.set(page, value);
+    if (!preview.hidden) usePreview(true);
+  }
+
+  function replaceText(value, label) {
+    if (currentText().trim() && value !== currentText() && !window.confirm('이 쪽의 현재 편집 내용을 새 초안으로 바꿀까요?')) return;
+    setText(value);
+    usePreview(false);
+    setMessage(label);
+  }
+
+  function applyRecognition(value, crop, message) {
+    if (crop && currentText().trim()) {
+      const position = editor.selectionEnd;
+      const before = currentText().slice(0, position), after = currentText().slice(position);
+      setText([before.trimEnd(), value, after.trimStart()].filter(Boolean).join('\n\n'));
+      usePreview(false);
+      setMessage('선택한 구역의 전사를 커서 위치에 추가했어요.');
+    } else {
+      replaceText(value, message);
+    }
+  }
+
+  function mayClose() {
+    return ![...drafts].some(([key, value]) => value !== (savedPages.get(key) || ''))
+      || window.confirm('아직 저장하지 않은 쪽이 있어요. 전사 화면을 닫을까요?');
+  }
+
+  headings.textContent = attachment.name || title;
+  editor.value = '';
+  preview.replaceChildren();
+  usePreview(false);
+  setMessage('원본을 여는 중…');
+  overlay.hidden = true;
+  dialog.showModal();
+  refresh();
+  listen(close, 'click', () => { if (mayClose()) dialog.close(); });
+  listen(dialog, 'cancel', event => { if (!mayClose()) event.preventDefault(); });
+  listen(dialog, 'close', () => {
+    scope.abort();
+    renderTask?.cancel();
+    void loadingTask?.destroy().catch(() => {});
+    if (photoUrl) URL.revokeObjectURL(photoUrl);
+    void ocr?.terminate();
+    canvas.width = canvas.height = 1;
+  });
+  listen(previous, 'click', () => work(() => showPage(page - 1)));
+  listen(next, 'click', () => work(() => showPage(page + 1)));
+  listen(number, 'change', () => work(() => showPage(number.valueAsNumber)));
+  listen(number, 'keydown', event => { if (event.key === 'Enter') number.blur(); });
+  listen(editor, 'input', () => {
+    drafts.set(page, editor.value);
+    refresh();
+  });
+  listen(renderButton, 'click', () => usePreview(preview.hidden));
+  listen(warning, 'click', () => {
+    usePreview(false);
+    const marker = '[판독 확인]';
+    const from = editor.value.indexOf(marker, editor.selectionEnd);
+    const at = from >= 0 ? from : editor.value.indexOf(marker);
+    if (at >= 0) {
+      editor.focus();
+      editor.setSelectionRange(at, at + marker.length);
+    }
+  });
+  listen(download, 'click', () => saveMarkdown(title, page + '쪽', currentText()));
+  listen(exportAll, 'click', () => {
+    const pages = [...drafts].filter(([, text]) => text.trim()).sort(([a], [b]) => a - b);
+    saveMarkdown(title, '문서 전사', pages.map(([index, body]) => '## ' + index + '쪽\n\n' + body.trim()).join('\n\n'));
+  });
+  listen(pick, 'click', () => {
+    if (regions.delete(page) || picking) {
+      stopPicking();
+      placeRegion();
+      setMessage('이 쪽 전체를 인식해요.');
+      return;
+    }
+    picking = true;
+    canvas.classList.add('is-picking');
+    pick.setAttribute('aria-pressed', 'true');
+    setMessage('원본에서 구역의 첫 모서리와 맞은편 모서리를 누르세요.');
+  });
+  listen(canvas, 'click', event => {
+    if (!picking || busy) return;
+    const rect = canvas.getBoundingClientRect();
+    const point = {x: (event.clientX - rect.left) / rect.width, y: (event.clientY - rect.top) / rect.height};
+    if (!first) {
+      first = point;
+      setMessage('맞은편 모서리를 누르세요.');
+      return;
+    }
+    const region = window.AstraSourceLinks.rectangleBetween(first, point);
+    if (!region) {
+      first = null;
+      setMessage('범위가 작아요. 두 모서리를 다시 지정해 주세요.');
+      return;
+    }
+    regions.set(page, region);
+    stopPicking();
+    placeRegion();
+    pick.setAttribute('aria-pressed', 'true');
+    setMessage('선택한 구역만 인식해요. 구역을 다시 누르면 전체 쪽을 선택해요.');
+  });
+  listen(takeText, 'click', () => work(async () => {
+    const text = textFromPdf((await pdfPage.getTextContent()).items);
+    if (!text) throw new Error('이 쪽에는 PDF 텍스트가 없어요. 손글씨·수식 인식이나 PAGE XML 가져오기를 사용해 주세요.');
+    replaceText(text, 'PDF에서 텍스트를 읽었어요. 원본의 수식과 줄 순서를 확인해 주세요.');
+  }));
+  async function readPrinted(crop) {
+    setMessage('인쇄 글자 인식을 불러오는 중…');
+    if (!ocr) {
+      const tesseract = await import('/ocr/tesseract.esm.min.js');
+      const create = tesseract.createWorker || tesseract.default.createWorker;
+      ocr = await create(['kor', 'eng'], 1, {
+        workerPath: '/ocr/worker.min.js', corePath: '/ocr', langPath: '/ocr/lang',
+        workerBlobURL: false,
+        errorHandler: error => setMessage(String(error)),
+        logger: state => {
+          if (!signal.aborted && state.status === 'recognizing text') {
+            setMessage('인쇄 글자를 읽는 중… ' + Math.round(state.progress * 100) + '%');
+          }
+        },
+      });
+    }
+    if (signal.aborted) { void ocr.terminate(); return ''; }
+    const image = await imageFromCanvas(canvas, crop || fullPage);
+    const {data} = await ocr.recognize(image);
+    return signal.aborted ? '' : data.text.trim();
+  }
+
+  async function readHandwriting(crop) {
+    setMessage('원본의 글자와 수식을 읽는 중…');
+    const image = await imageFromCanvas(canvas, crop || fullPage);
+    const {body} = await requestRecognition(image, signal);
+    return body.replace(/^\x60{3}(?:markdown|md)?[ \t]*\r?\n/i, '').replace(/\r?\n\x60{3}\s*$/, '');
+  }
+
+  listen(printed, 'click', () => work(async () => {
+    const crop = regions.get(page);
+    const text = await readPrinted(crop);
+    if (signal.aborted) return;
+    if (!text) throw new Error('읽을 수 있는 인쇄 글자를 찾지 못했어요.');
+    applyRecognition(text, crop, '인쇄 글자를 읽었어요. 원본과 대조해 주세요.');
+  }));
+  listen(recognize, 'click', () => work(async () => {
+    const crop = regions.get(page);
+    const text = await readHandwriting(crop);
+    if (signal.aborted) return;
+    applyRecognition(text, crop, '전사 초안을 만들었어요. 원본과 대조해 주세요.');
+  }));
+  listen(stop, 'click', () => {
+    stopRequested = true;
+    setMessage('현재 쪽을 마치면 중단해요.');
+  });
+  listen(convertRange, 'click', () => work(async () => {
+    const from = firstPage.valueAsNumber, until = lastPage.valueAsNumber;
+    if (!Number.isInteger(from) || !Number.isInteger(until) || from < 1 || until > count || from > until) {
+      throw new Error('문서 안에서 시작 쪽과 마지막 쪽을 선택해 주세요.');
+    }
+    const selected = method.value;
+    if (selected === 'vision' && !canRecognize) return;
+    if (selected === 'vision' && !window.confirm('선택한 범위의 쪽 이미지를 AI에 한 장씩 보내 전사할까요?')) return;
+    let converted = 0, skipped = 0;
+    const unread = [];
+    batching = true;
+    stopRequested = false;
+    refresh();
+    try {
+      for (let index = from; index <= until && !stopRequested && !signal.aborted; index++) {
+        if (drafts.get(index)?.trim()) { skipped++; continue; }
+        try {
+          await showPage(index);
+          if (signal.aborted) break;
+          setMessage(index + '쪽을 읽는 중… (마지막 ' + until + '쪽)');
+          const text = selected === 'vision' ? await readHandwriting()
+            : selected === 'printed' ? await readPrinted() : textFromPdf((await pdfPage.getTextContent()).items);
+          if (!signal.aborted && text.trim()) {
+            setText(text);
+            converted++;
+          } else if (!signal.aborted) unread.push(index);
+        } catch {
+          if (!signal.aborted) unread.push(index);
+        }
+      }
+    } finally {
+      batching = false;
+    }
+    if (!signal.aborted) {
+      setMessage((stopRequested ? '중단했어요. ' : '') + '초안 ' + converted + '쪽'
+        + (skipped ? ' · 기존 초안 ' + skipped + '쪽 유지' : '')
+        + (unread.length ? ' · 판독 결과 없음 ' + unread.join(', ') + '쪽' : '') + '.');
+    }
+  }));
+  listen(xml, 'change', () => work(async () => {
+    const [file] = xml.files;
+    xml.value = '';
+    if (!file) return;
+    if (file.size > 1_000_000) throw new Error('1 MB 이하의 PAGE XML 파일을 선택해 주세요.');
+    replaceText(readPageXml(await file.text()), 'eScriptorium에서 전사한 줄을 읽었어요.');
+  }));
+  listen(confirm, 'click', () => work(async () => {
+    const body = currentText().trim();
+    if (!body) throw new Error('저장할 글을 입력해 주세요.');
+    await apply(page, pageSections(body));
+    if (signal.aborted) return;
+    drafts.set(page, body);
+    savedPages.set(page, body);
+    editor.value = body;
+    setMessage(page + '쪽 전사를 노트에 저장했어요.');
+  }));
+
+  try {
+    const original = await window.AstraSourceDraft.fetchOriginal(attachment, new Set([attachment.type]));
+    if (signal.aborted) return;
+    if (pdf) {
+      const pdfjs = await import('/pdf/pdf.mjs');
+      if (signal.aborted) return;
+      pdfjs.GlobalWorkerOptions.workerSrc = '/pdf/pdf.worker.mjs';
+      loadingTask = pdfjs.getDocument({
+        data: new Uint8Array(await original.arrayBuffer()), isEvalSupported: false, enableXfa: false, useWasm: false,
+        cMapUrl: '/pdf/cmaps/', cMapPacked: true, standardFontDataUrl: '/pdf/standard_fonts/',
+      });
+      document = await loadingTask.promise;
+      count = document.numPages;
+    } else {
+      photoUrl = URL.createObjectURL(original);
+      imageSource = new Image();
+      imageSource.src = photoUrl;
+      await imageSource.decode();
+      count = 1;
+    }
+    firstPage.value = '1';
+    lastPage.value = String(count);
+    method.value = 'text';
+    range.open = false;
+    if (!signal.aborted) await showPage(Math.min(count, initialPage || 1));
+  } catch (error) {
+    if (!signal.aborted) setMessage(error?.name === 'PasswordException'
+      ? '암호를 해제한 PDF를 업로드해 주세요.' : '원본을 미리 볼 수 없어요. 파일을 다시 열어 주세요.');
+  } finally {
+    busy = false;
+    if (!signal.aborted) refresh();
+  }
+}

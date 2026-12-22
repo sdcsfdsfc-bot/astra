@@ -104,6 +104,18 @@ function crop(kind, image, type = 'image/png', extra = {}) {
   };
 }
 
+test('PDF recognition sends only the selected page image and leaves the source attached', async t => {
+  const {row, originals, requests, call, notes} = fixture(t, 'supabase');
+  row.attachment_type = 'application/pdf';
+  const answer = await call(notes + '/transcribe', crop('page', PNG_CROP));
+  assert.equal(answer.status, 200);
+  assert.deepEqual(await answer.json(), {body: '원본 전사'});
+  assert.equal(originals.length, 0);
+  assert.equal(requests[0].input[0].content[1].image_url, 'data:image/png;base64,' + PNG_CROP.toString('base64'));
+  assert.match(requests[0].input[0].content[0].text, /첨자/);
+  assert.equal(row.revision, 9);
+});
+
 for (const runtime of ['supabase', 'cloudflare']) {
   test(runtime + ' sends only bounded selected regions and keeps no-body transcription working', async t => {
     const {state, originals, requests, call, notes} = fixture(t, runtime);

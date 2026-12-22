@@ -136,7 +136,7 @@
     return image;
   }
 
-  function init({container, getNote, onChange, onSelect, canDraft, onDraft, onFigure}) {
+  function init({container, getNote, onChange, onSelect, canDraft, onDraft, onFigure, onDocument}) {
     if (!container || typeof getNote !== 'function') throw new TypeError('Source links need a container and a note getter.');
 
     let currentId;
@@ -604,6 +604,9 @@
         original.append(element('p', 'sl-help', '원본 사진이나 PDF를 업로드하면 구역을 연결할 수 있어요.'));
       }
       if (draft) original.append(draft);
+      if (source && mode === 'pdf' && onDocument) {
+        original.append(button('이 쪽 전사', () => onDocument(selected.page || 1)));
+      }
       container.append(original);
       if (picture) {
         const figure = element('section', 'sl-edit figure-tools');

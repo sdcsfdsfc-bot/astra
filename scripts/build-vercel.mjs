@@ -12,6 +12,8 @@ await Promise.all([
   copyFile('web/source-draft.js', target + '/source-draft.js'),
   copyFile('web/figure-tools.js', target + '/figure-tools.js'),
   copyFile('web/figure-geometry.js', target + '/figure-geometry.js'),
+  copyFile('web/document-editor.js', target + '/document-editor.js'),
+  copyFile('web/document-formats.js', target + '/document-formats.js'),
   copyFile('web/read.html', target + '/read.html'),
   copyFile('web/public-reader.js', target + '/public-reader.js'),
   copyFile('web/public-reader.css', target + '/public-reader.css'),
@@ -36,3 +38,25 @@ await build({
   legalComments: 'external',
 });
 await cp('node_modules/@excalidraw/excalidraw/dist/prod/fonts', target + '/figure-editor/fonts', {recursive: true});
+
+const pdfjs = 'node_modules/pdfjs-dist';
+const pdfTarget = target + '/pdf';
+await mkdir(pdfTarget, {recursive: true});
+await Promise.all([
+  copyFile(pdfjs + '/LICENSE', pdfTarget + '/LICENSE.txt'),
+  ...['pdf.mjs', 'pdf.worker.mjs'].map(name => copyFile(pdfjs + '/build/' + name, pdfTarget + '/' + name)),
+  ...['cmaps', 'standard_fonts'].map(name => cp(pdfjs + '/' + name, pdfTarget + '/' + name, {recursive: true})),
+]);
+
+const ocr = target + '/ocr';
+await mkdir(ocr + '/lang', {recursive: true});
+await Promise.all([
+  ...['tesseract.esm.min.js', 'worker.min.js'].map(name => copyFile('node_modules/tesseract.js/dist/' + name, ocr + '/' + name)),
+  copyFile('node_modules/tesseract.js/LICENSE.md', ocr + '/LICENSE-tesseract.md'),
+  ...['eng', 'kor'].map(code =>
+    copyFile('node_modules/@tesseract.js-data/' + code + '/4.0.0_best_int/' + code + '.traineddata.gz', ocr + '/lang/' + code + '.traineddata.gz')),
+  ...['', '-simd'].flatMap(infix => ['.wasm.js', '.wasm'].map(suffix => {
+    const name = 'tesseract-core' + infix + '-lstm' + suffix;
+    return copyFile('node_modules/tesseract.js-core/' + name, ocr + '/' + name);
+  })),
+]);

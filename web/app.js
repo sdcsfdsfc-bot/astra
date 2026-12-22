@@ -49,6 +49,7 @@ const sourceLinks=window.AstraSourceLinks.init({
   onSelect:(note,block)=>rememberNoteLocation(note.id,block?.id),
   canDraft:()=>state.ai,onDraft:(note,block)=>openAI({note,block}),
   onFigure:useSupabase?editFigure:null,
+  onDocument:useSupabase?openDocumentEditor:null,
 });
 $('open-publication').hidden=!useSupabase;
 let editingCard=null, noteDialogMode='new', drag=null, draw=null, scale=1, saveTimer, toastTimer;
@@ -166,6 +167,53 @@ async function editFigure(mode,note,block){
   }
 }
 
+async function openDocumentEditor(initialPage=1){
+  const note = state.current;
+  const attachment = note?.attachment;
+  const account = state.account?.id;
+  if (!useSupabase || !attachment || !account || state.busy) return;
+  try {
+    const {openDocument} = await import('/document-editor.js');
+    if (state.current !== note || state.account?.id !== account) return;
+    const savedPages = new Map();
+    for (const block of blockList(note).filter(block => block.documentPage === true && block.page)) {
+      savedPages.set(block.page, [savedPages.get(block.page), block.body].filter(Boolean).join('\n\n'));
+    }
+    await openDocument({
+      dialog: $('document-dialog'), attachment, title: note.title, initialPage, savedPages, canRecognize: state.ai,
+      requestRecognition: (image, signal) => api(endpoint(note.id)+'/transcribe', {
+        method: 'POST', headers: {'content-type': image.type, 'x-astra-region-kind': 'page'},
+        body: image, signal,
+      }),
+      async apply(page,bodies) {
+        if (state.current !== note || state.account?.id !== account || note.attachment?.url !== attachment.url) {
+          throw new Error('원본이나 계정이 바뀌었어요. 문서를 다시 열어 주세요.');
+        }
+        const blocks = blockList(note);
+        const matches = blocks.filter(block => block.documentPage === true && block.page === page);
+        const retained = blocks.filter(block => !matches.includes(block));
+        const position = matches.length ? blocks.indexOf(matches[0])
+          : retained.findIndex(block => block.documentPage === true && block.page > page);
+        const entries = bodies.map((body, index) => ({
+          id: matches[index]?.id || crypto.randomUUID(), type: 'text', page, rect: null, documentPage: true,
+          title: bodies.length > 1 ? page + '쪽 전사 · ' + (index + 1) : page + '쪽 전사', body,
+        }));
+        retained.splice(position < 0 ? retained.length : position, 0, ...entries);
+        if (retained.length > 100 || JSON.stringify({...note.board, sourceBlocks: retained}).length > 750000) {
+          throw new Error('이 노트의 구역이 가득 찼어요. Markdown으로 저장하거나 문서를 노트에 나눠 넣어 주세요.');
+        }
+        note.board.sourceBlocks = retained;
+        dirty();
+        if (state.tab === 'source') sourceLinks.render();
+        if (state.tab === 'read') renderReading();
+        if (!await save()) throw new Error('노트에 저장하지 못했어요. 연결 상태를 확인한 뒤 다시 저장해 주세요.');
+      },
+    });
+  } catch (error) {
+    notify(error.message || '문서 전사를 열 수 없어요.');
+  }
+}
+
 function searchNote(note, terms){
   if(!terms.length)return {note};
   const blocks=blockList(note);
@@ -216,6 +264,8 @@ function renderMeta(){
 }
 function renderOriginal(){
   const attachment=state.current.attachment;
+  $('open-document').hidden=!useSupabase||!attachment;
+  $('open-ai-original').hidden=useSupabase&&attachment?.type==='application/pdf';
   const stage=$('original-stage'), link=$('open-original');
   stage.replaceChildren();link.hidden=!attachment;
   $('file-name').textContent=attachment?.name||'PNG, JPG, WEBP, GIF, PDF · 최대 8MB';
@@ -476,8 +526,10 @@ board.addEventListener('pointercancel',ev=>releasePointer(ev,false));
 
 function renderReading(){
   const out=$('reading');
+  const blocks=blockList(state.current);
+  const documentBlocks = blocks.filter(block => block.documentPage === true);
   const headings=window.AstraMarkup.render(out,state.current.body);
-  if(!state.current.body.trim())out.append(item('p','','전사 편집 탭에서 글을 쓰면 여기에 표시돼요.'));
+  if(!state.current.body.trim()&&!documentBlocks.length)out.append(item('p','','전사 편집 탭에서 글을 쓰면 여기에 표시돼요.'));
   const outline=$('reading-outline');
   outline.hidden=!headings.length;
   outline.replaceChildren(...headings.map(({label, element})=>{
@@ -490,7 +542,6 @@ function renderReading(){
   }));
 
   const index=$('reading-sources');
-  const blocks=blockList(state.current);
   index.hidden=!blocks.length;
   index.replaceChildren(...blocks.map((block,position)=>{
     const label=block.title||'연결 블록 '+(position+1);
@@ -511,6 +562,19 @@ function renderReading(){
     });
     figures.replaceChildren(...images);
     figures.hidden = !images.length;
+  }
+  const scanned = $('reading-document');
+  scanned.replaceChildren();
+  scanned.hidden = !documentBlocks.length;
+  if (documentBlocks.length) {
+    for (const block of documentBlocks) {
+      const section = item('section','reading-document-page');
+      const title = item('h3','',block.title);
+      const body = item('div','');
+      window.AstraMarkup.render(body, block.body);
+      section.append(title, body);
+      scanned.append(section);
+    }
   }
 }
 
@@ -847,6 +911,7 @@ document.addEventListener('click',async ev=>{
     current.edges=current.edges.filter(x=>x.from!==editingCard&&x.to!==editingCard);
     cardDialog.close();renderBoard();dirty();
   }else if(action==='ai')openAI();
+  else if(action==='document')await openDocumentEditor();
   else if(action==='copy-prompt')await copyPrompt();
   else if(action==='transcribe')await runAI();
   else if(action==='apply-ai'){
