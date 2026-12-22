@@ -22,10 +22,21 @@ grant select on storage.objects to anon;
 \i /tmp/astra-migration.sql
 \i /tmp/astra-source-blocks.sql
 \i /tmp/astra-source-blocks.sql
+\i /tmp/astra-subjects.sql
+\i /tmp/astra-subjects.sql
 
 insert into auth.users values ('25a00000-0000-4000-8000-000000000001'), ('25a00000-0000-4000-8000-000000000002');
 set role authenticated;
 select set_config('request.jwt.claim.sub', '25a00000-0000-4000-8000-000000000001', false);
+insert into astra_subjects(name) values ('선형대수');
+insert into astra_subjects(name) values ('선형대수') on conflict (owner_id, name) do nothing;
+do $$
+begin
+  if (select count(*) from astra_subjects where name = '선형대수') <> 1 then
+    raise exception 'Repeated subject creation created two subjects';
+  end if;
+end;
+$$;
 insert into astra_notes(id, title, subject) values ('my-note', '미방 필기', '미분방정식');
 update astra_notes set board = jsonb_set(board, '{sourceBlocks}',
   '[{"id":"step-1","type":"math","title":"두 번째 전개","body":"x^2","page":1,"rect":{"x":0.1,"y":0.2,"w":0.3,"h":0.2}}]'::jsonb)
@@ -61,7 +72,8 @@ $$;
 select set_config('request.jwt.claim.sub', '25a00000-0000-4000-8000-000000000002', false);
 do $$
 begin
-  if exists(select 1 from astra_notes) or exists(select 1 from storage.objects) then
+  if exists(select 1 from astra_notes) or exists(select 1 from storage.objects)
+      or exists(select 1 from astra_subjects) then
     raise exception 'Other user can see private data';
   end if;
   begin
@@ -72,13 +84,22 @@ begin
   exception when insufficient_privilege then
     null;
   end;
+  begin
+    insert into astra_subjects(owner_id, name)
+      values ('25a00000-0000-4000-8000-000000000001', '다른 사용자 과목');
+    raise exception 'Other user can create someone else''s subject';
+  exception when insufficient_privilege then
+    null;
+  end;
 end;
 $$;
+insert into astra_subjects(name) values ('선형대수');
 reset role;
 
 do $$
 begin
   if has_table_privilege('anon', 'astra_notes', 'SELECT')
+      or has_table_privilege('anon', 'astra_subjects', 'SELECT, INSERT')
       or has_function_privilege('anon', 'astra_attach_original(text,integer,text,text)', 'EXECUTE')
       or (select public from storage.buckets where id='astra-originals') then
     raise exception 'Anonymous access or a public bucket is enabled';

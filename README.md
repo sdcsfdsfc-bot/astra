@@ -4,6 +4,8 @@
 
 ## 필기 정리와 공유
 
+Vercel 배포의 사이드바에서 **과목 추가**를 눌러 노트가 없는 과목도 등록할 수 있습니다. 과목을 선택하고 **새 노트**를 누르면 해당 과목이 미리 입력됩니다. 추가한 과목은 같은 계정으로 로그인한 다른 기기에서도 보입니다.
+
 1. 사진이나 PDF를 올린 뒤 **원본 연결**에서 텍스트, 수식, 그림 설명 블록을 추가합니다. 사진은 두 모서리를 눌러 구역을 정하고, PDF는 원본 쪽 번호를 지정합니다.
 2. 블록은 각각 고치고 순서를 바꿀 수 있습니다. 검색창에서는 과목, 전사, 연결 블록의 제목과 내용을 찾을 수 있습니다. 읽기 탭에서는 전사 목차와 원본 연결 블록을 탐색합니다. 블록을 열었을 때 브라우저 주소를 북마크하면 다시 로그인한 뒤 해당 블록으로 돌아갈 수 있습니다.
 3. 새 노트에서 강의 요약 또는 풀이 정리 형식을 고를 수 있습니다. AI를 연결했다면 **선택 구역 AI 초안**으로 사진의 지정 범위를 전사하고, 초안을 수정한 뒤 블록에 적용합니다.
@@ -16,7 +18,7 @@
 ### 1. Supabase 프로젝트 만들기
 
 1. [Supabase Dashboard](https://supabase.com/dashboard)에서 기존 계정으로 로그인하고 **New project**로 Astra 전용 프로젝트를 만듭니다.
-2. **SQL Editor → New query**에서 [0001 노트와 파일](supabase/migrations/0001_astra.sql), [0002 읽기 링크](supabase/migrations/0002_astra_publications.sql), [0003 원본 연결](supabase/migrations/0003_astra_source_blocks.sql)을 번호 순서대로 실행합니다. 기존 프로젝트는 아직 적용하지 않은 파일부터 실행합니다.
+2. **SQL Editor → New query**에서 [0001 노트와 파일](supabase/migrations/0001_astra.sql), [0002 읽기 링크](supabase/migrations/0002_astra_publications.sql), [0003 원본 연결](supabase/migrations/0003_astra_source_blocks.sql), [0004 과목 추가](supabase/migrations/0004_astra_subjects.sql)를 번호 순서대로 실행합니다. 이미 Astra를 사용 중인 프로젝트에서는 아직 적용하지 않은 파일부터 실행합니다. 0001~0003이 적용된 프로젝트는 0004를 실행하면 됩니다.
 
 ### 2. Vercel에서 GitHub 연결하기
 

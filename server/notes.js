@@ -2,6 +2,7 @@ import {validBoard} from '../worker/board.js';
 import {imageDataUrl, requestTranscription, selectedRegion} from '../worker/region.js';
 import {readFile} from 'node:fs/promises';
 import {failure, json, streamJson, supabase} from './supabase.js';
+import {listSubjects} from './subjects.js';
 
 const TABLE = '/rest/v1/astra_notes';
 const BUCKET = 'astra-originals';
@@ -36,12 +37,13 @@ function present(row) {
   };
 }
 
-function* ownerNoteList(notes, aiAvailable, account) {
+function* ownerNoteList(notes, aiAvailable, account, subjects) {
   yield '{"notes":[';
   for (const [index, note] of notes.entries()) {
     yield (index ? ',' : '') + JSON.stringify(note);
   }
-  yield '],"aiAvailable":' + JSON.stringify(aiAvailable) + ',"account":' + JSON.stringify(account) + '}';
+  yield '],"aiAvailable":' + JSON.stringify(aiAvailable) + ',"account":' + JSON.stringify(account)
+    + ',"subjects":' + JSON.stringify(subjects) + '}';
 }
 
 function signedUrl(config, path) {
@@ -128,7 +130,10 @@ export async function notesRoute(request, env, config, session, id, action) {
   const method = request.method;
   if (!id && method === 'GET') {
     const query = {...filter, order: 'updated_at.desc'};
-    let rows = await db(requestSupabase, TABLE, query);
+    let [rows, subjects] = await Promise.all([
+      db(requestSupabase, TABLE, query),
+      listSubjects(requestSupabase, filter),
+    ]);
     if (!rows.length) {
       await db(requestSupabase, TABLE, {on_conflict: 'owner_id,id'}, {
         method: 'POST', headers: {prefer: 'resolution=ignore-duplicates,return=representation'},
@@ -136,7 +141,7 @@ export async function notesRoute(request, env, config, session, id, action) {
       });
       rows = await db(requestSupabase, TABLE, query);
     }
-    return streamJson(ownerNoteList(rows.map(present), aiAvailable, account));
+    return streamJson(ownerNoteList(rows.map(present), aiAvailable, account, subjects));
   }
   if (!id && method === 'POST') {
     const input = await request.json();

@@ -28,6 +28,7 @@ const refresh = '__Host-astra-refresh=refresh-token';
 
 test('email OTP, private notes, safe updates, attachments and local sign-out', async t => {
   const rows = new Map();
+  const subjects = new Map([[owner, new Set()], [other, new Set()]]);
   const signed = new Set();
   const removed = [];
   t.mock.method(globalThis, 'fetch', async (input, options) => {
@@ -58,6 +59,19 @@ test('email OTP, private notes, safe updates, attachments and local sign-out', a
       return new Response(null, {status: 204});
     }
     assert.ok(user, 'Storage and database requests require an authorized user');
+    if (pathname === '/rest/v1/astra_subjects') {
+      const list = subjects.get(user);
+      if (options.method === 'GET') {
+        assert.equal(searchParams.get('owner_id'), 'eq.' + user);
+        return Response.json([...list].map(name => ({name})));
+      }
+      assert.equal(options.method, 'POST');
+      assert.equal(searchParams.get('on_conflict'), 'owner_id,name');
+      assert.equal(options.headers.get('prefer'), 'resolution=ignore-duplicates,return=minimal');
+      assert.equal(data.owner_id, user);
+      list.add(data.name);
+      return new Response(null, {status: 201});
+    }
     if (pathname === '/rest/v1/astra_notes') {
       const id = searchParams.get('id')?.slice(3);
       const revision = searchParams.get('revision');
@@ -111,6 +125,18 @@ test('email OTP, private notes, safe updates, attachments and local sign-out', a
 
   const initial = await (await call('notes', {cookie: access})).json();
   assert.equal(initial.account.id, owner);
+  assert.deepEqual(initial.subjects, []);
+  const subject = {method: 'POST', cookie: access, account: owner, body: {name: ' 선형대수 '}};
+  assert.equal((await call('subjects', {method: 'POST', body: subject.body})).status, 401);
+  assert.equal((await call('subjects', {...subject, cookie: second})).status, 409);
+  assert.equal((await call('subjects', {...subject, body: {name: '  '}})).status, 400);
+  for (const response of await Promise.all([call('subjects', subject), call('subjects', subject)])) {
+    assert.deepEqual(await response.json(), {name: '선형대수'});
+  }
+  const withSubject = await (await call('notes', {cookie: access})).json();
+  assert.deepEqual(withSubject.subjects, ['선형대수']);
+  assert.deepEqual(withSubject.notes, initial.notes, 'An empty subject is separate from notes.');
+  assert.deepEqual((await (await call('notes', {cookie: second})).json()).subjects, []);
   assert.equal(initial.notes[0].attachment.url, '/sample/frobenius.png');
   const aiSettings = {OPENAI_API_KEY: 'test-key', ASTRA_AI_USER_ID: owner};
   assert.equal((await (await call('notes', {cookie: access, settings: aiSettings})).json()).aiAvailable, true);
@@ -209,6 +235,7 @@ test('the owner note list streams a handwritten-heavy term without changing its 
     })),
     aiAvailable: false,
     account: session(owner).user,
+    subjects: [],
   };
   const expectedBytes = Buffer.byteLength(JSON.stringify(expected));
   assert.ok(expectedBytes > 4_500_000, 'Fixture must exercise the Vercel non-streamed limit.');
@@ -219,6 +246,9 @@ test('the owner note list streams a handwritten-heavy term without changing its 
     if (url.pathname === '/auth/v1/token') {
       assert.equal(url.searchParams.get('grant_type'), 'refresh_token');
       return Response.json(session(owner));
+    }
+    if (url.pathname === '/rest/v1/astra_subjects') {
+      return Response.json({code: 'PGRST205'}, {status: 404});
     }
     assert.equal(url.pathname, '/rest/v1/astra_notes', 'The list must never sign or fetch an original.');
     assert.equal(options.method, 'GET');

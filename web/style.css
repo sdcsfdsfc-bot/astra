@@ -17,6 +17,9 @@ svg{display:block;width:1.125em;height:1.125em;flex:none}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;border:1px solid #d6e2da;border-radius:8px;padding:8px 12px;min-height:39px;background:white;color:#31453d;text-decoration:none;font-size:.89rem;font-weight:650;line-height:1.2;white-space:nowrap;transition:background .15s,border-color .15s}
 .btn:hover:enabled,.btn:hover:is(a){background:#f1f7f3;border-color:#b5c9bd}.btn.primary{background:var(--deep);color:white;border-color:var(--deep)}.btn.primary:hover:enabled{background:#124d3e;border-color:#124d3e}
 .btn.new-note{justify-content:flex-start;min-height:44px;padding:0 13px}
+.subject-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.subject-heading .side-heading{margin-block:0}
+.subject-heading .btn{min-height:40px}
 .btn.subtle{background:transparent}.btn.compact{min-height:33px;padding:6px 9px;font-size:.83rem}.btn.icon-btn{padding:8px;min-width:34px;min-height:34px}.btn.danger{color:#a3262e;border-color:#f2d2d5;margin-right:auto}
 .side-heading{padding:0 8px 8px;color:#4d6658;font-size:.79rem;font-weight:700;letter-spacing:-.025em}
 .subject,.note-item{display:flex;gap:8px;align-items:center;width:100%;text-align:left;min-height:39px;padding:7px 9px;color:#344b3e;border:none;background:none;border-radius:7px}

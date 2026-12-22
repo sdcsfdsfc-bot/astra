@@ -14,7 +14,13 @@
   <aside class="sidebar" id="sidebar">
     <div class="brand"><img src="/icon.svg" alt="" width="38" height="38"><span>필기실<small>나의 공부 노트</small></span></div>
     <button type="button" class="btn primary new-note" data-action="new-note"><span data-icon="plus"></span> 새 노트</button>
-    <nav aria-label="과목"><p class="side-heading">과목</p><div id="subjects"></div></nav>
+    <nav aria-label="과목">
+      <div class="subject-heading">
+        <p class="side-heading">과목</p>
+        <button type="button" class="btn compact subtle" id="add-subject" hidden>과목 추가</button>
+      </div>
+      <div id="subjects"></div>
+    </nav>
     <section class="notes-list" aria-label="노트 목록"><div class="note-list-head"><p class="side-heading">노트</p><select id="note-sort" aria-label="노트 정렬"><option value="recent">최근 수정</option><option value="title">제목 순</option></select></div><label class="search"><span data-icon="search"></span><input id="search" type="search" placeholder="제목, 전사, 연결 블록 검색" aria-label="노트 검색"></label><div id="notes"></div></section>
     <div class="sidebar-foot" id="account" hidden>
       <div class="account-info"><span data-icon="lock"></span><span id="account-email"></span></div>
@@ -87,6 +93,17 @@
   </main>
 </div>
 <dialog id="note-dialog"><form id="note-form"><h2 id="note-dialog-title">새 노트</h2><label>제목<input name="title" required maxlength="130" placeholder="예: 7강 · 라플라스 변환"></label><label>과목<input name="subject" list="course-options" required maxlength="50" placeholder="예: 미분방정식"></label><datalist id="course-options"></datalist><label id="note-template-label">시작 형식<select name="template"><option value="blank">빈 노트</option><option value="lecture">강의 요약 · 핵심 개념, 정리, 예제</option><option value="solution">풀이 정리 · 문제, 풀이, 다시 볼 점</option></select></label><div class="dialog-actions"><button type="button" class="btn" data-close="note-dialog">취소</button><button class="btn primary" type="submit">확인</button></div></form></dialog>
+<dialog id="subject-dialog" aria-labelledby="subject-dialog-title">
+  <form id="subject-form">
+    <h2 id="subject-dialog-title">과목 추가</h2>
+    <label>과목 이름<input name="name" required maxlength="50" placeholder="예: 선형대수" autofocus></label>
+    <p id="subject-status" role="status" hidden></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-close="subject-dialog">취소</button>
+      <button class="btn primary" type="submit">추가</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="card-dialog"><form id="card-form"><h2 id="card-dialog-title">카드 편집</h2><label>제목<input name="title" required maxlength="130"></label><label>내용<textarea name="text" rows="5" maxlength="850"></textarea></label><label>색상<select name="color"><option value="mint">초록</option><option value="violet">보라</option><option value="blue">파랑</option><option value="sand">노랑</option></select></label><div class="dialog-actions"><button type="button" class="btn danger" id="delete-card" data-action="delete-card">카드 삭제</button><button type="button" class="btn" data-close="card-dialog">취소</button><button class="btn primary" type="submit">적용</button></div></form></dialog>
 <dialog id="ai-dialog" aria-labelledby="ai-title"><div class="dialog-content">
   <h2 id="ai-title">손필기 AI 전사</h2><p id="ai-info"></p>

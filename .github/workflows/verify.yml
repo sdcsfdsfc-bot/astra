@@ -40,6 +40,7 @@ jobs:
           docker cp supabase/migrations/0001_astra.sql "$POSTGRES_CONTAINER:/tmp/astra-migration.sql"
           docker cp supabase/migrations/0002_astra_publications.sql "$POSTGRES_CONTAINER:/tmp/astra-publications.sql"
           docker cp supabase/migrations/0003_astra_source_blocks.sql "$POSTGRES_CONTAINER:/tmp/astra-source-blocks.sql"
+          docker cp supabase/migrations/0004_astra_subjects.sql "$POSTGRES_CONTAINER:/tmp/astra-subjects.sql"
           docker exec -i "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < scripts/verify-supabase.sql
           docker exec -i "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 < scripts/verify-sharing.sql
   browser:

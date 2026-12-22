@@ -44,6 +44,8 @@ const decoy = {
   id: 'practice', title: '연습장', subject: '미분방정식', body: '', revision: 1,
   board: {cards: [], edges: [], strokes: []}, attachment: null,
 };
+const subjects = new Set();
+const addedNotes = [];
 let preferDecoy = false;
 let publication = null;
 let snapshot = null;
@@ -135,7 +137,24 @@ async function api(request, response, url) {
   }
   if (!owner) return send(response, 401, {code: 'AUTH_REQUIRED'});
   if (route === 'notes' && method === 'GET') {
-    return send(response, 200, {account, aiAvailable: true, notes: preferDecoy ? [decoy, draft] : [draft, decoy]});
+    const notes = preferDecoy ? [decoy, draft] : [draft, decoy];
+    return send(response, 200, {account, aiAvailable: true, subjects: [...subjects], notes: [...notes, ...addedNotes]});
+  }
+  if (route === 'subjects' && method === 'POST') {
+    assert.equal(request.headers['x-astra-account'], account.id);
+    const {name} = await bodyOf(request);
+    subjects.add(name);
+    return send(response, 200, {name});
+  }
+  if (route === 'notes' && method === 'POST') {
+    assert.equal(request.headers['x-astra-account'], account.id);
+    const {title, subject} = await bodyOf(request);
+    const note = {
+      id: 'added-note', title, subject, body: '', revision: 0, attachment: null,
+      board: {cards: [], edges: [], strokes: []},
+    };
+    addedNotes.push(note);
+    return send(response, 201, note);
   }
   if (route === 'notes/lecture' && method === 'GET') return send(response, 200, draft);
   if (route === 'notes/lecture/file' && method === 'GET') {
@@ -417,6 +436,30 @@ async function checkCropImage(page, rect) {
   const expectedHeight = Math.ceil((rect.y + rect.h) * height) - Math.floor(rect.y * height);
   assert.ok(Math.abs(dimensions.width - expectedWidth) <= 1, 'encoded width matches the selected rectangle');
   assert.ok(Math.abs(dimensions.height - expectedHeight) <= 1, 'encoded height matches the selected rectangle');
+}
+
+async function addSubject(page) {
+  const name = '선형대수';
+  const subjectList = page.getByRole('navigation', {name: '과목', exact: true});
+  const subject = subjectList.getByRole('button', {name: new RegExp(name)});
+  await action(subjectList, '과목 추가').click();
+  const form = page.getByRole('dialog', {name: '과목 추가'});
+  await form.getByLabel('과목 이름').fill(name);
+  await action(form, '추가').click();
+  await subject.waitFor({state: 'visible'});
+  assert.equal(await subject.getAttribute('aria-pressed'), 'true');
+  await page.locator('#notes').getByText('해당 노트가 없어요.', {exact: true}).waitFor({state: 'visible'});
+
+  await page.reload();
+  await subject.click();
+  await action(page, '새 노트').click();
+  const noteForm = page.locator('#note-dialog');
+  assert.equal(await noteForm.getByLabel('과목', {exact: true}).inputValue(), name);
+  await noteForm.getByLabel('제목', {exact: true}).fill('벡터공간 첫 강의');
+  await action(noteForm, '확인').click();
+  await page.getByRole('heading', {name: '벡터공간 첫 강의', level: 1}).waitFor({state: 'visible'});
+  assert.equal(addedNotes[0].subject, name);
+  assert.equal(await subject.getAttribute('aria-pressed'), 'true');
 }
 
 async function reviewCropDraft(page, source) {
@@ -720,11 +763,13 @@ try {
   await viewer.reload();
   await viewer.getByText('공유가 중지되었거나 사용할 수 없는 링크예요.', {exact: true}).waitFor({state: 'visible'});
   await renderedMathReader(browser, origin, browserErrors);
+  await action(dialog, '닫기').click();
+  await addSubject(ownerPage);
 
   assert.deepEqual(browserErrors, [], 'browser JavaScript errors');
   assert.deepEqual(serverErrors.map(error => error.message), [], 'fixture server errors');
   assert.ok(evidence.persisted.length >= 2, 'draft round trips reached the fixture server');
-  console.log('Astra browser smoke passed for Google sign-in, draft recovery, cropped drafts, deep links, touch layouts, snapshots, author preview, printing and 320/390px typeset math.');
+  console.log('Astra browser smoke passed for Google sign-in, subject creation, draft recovery, cropped drafts, deep links, touch layouts, snapshots, author preview, printing and 320/390px typeset math.');
 } catch (error) {
   if (browserErrors.length) console.error('Browser errors:', browserErrors);
   if (serverErrors.length) console.error('Mock API errors:', serverErrors.map(error => error.message));

@@ -33,12 +33,13 @@ if(loginResult){
   history.replaceState(null,'',loginLocation);
 }
 
-const state={notes:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null,account:null};
+const state={notes:[],subjects:[],current:null,tab:'board',subject:'',search:'',ai:false,dirty:false,busy:false,saving:null,change:0,undo:[],mode:'select',linkFrom:null,account:null};
 const W=750,H=475,brush='#21614f';
 const board=$('board-surface'), paths=$('board-lines'), cards=$('board-cards');
 const $workspace=$('workspace'), saveBtn=$('save-note');
 const noteDialog=$('note-dialog'), cardDialog=$('card-dialog'), aiDialog=$('ai-dialog');
 const noteForm=$('note-form'), cardForm=$('card-form');
+const subjectDialog=$('subject-dialog'), subjectForm=$('subject-form');
 const publicationDialog=$('publication-dialog');
 const tabs=['board','source','text','read'];
 const noteTitleOrder=new Intl.Collator('ko',{numeric:true,sensitivity:'base'});
@@ -148,7 +149,7 @@ function searchNote(note, terms){
 
 function renderSidebar(){
   const options=['미분방정식','다변수미적분','딥러닝 기초'];
-  const subjects=Array.from(new Set([...options,...state.notes.map(n=>n.subject)]));
+  const subjects=Array.from(new Set([...options,...state.subjects,...state.notes.map(n=>n.subject)]));
   $('course-options').replaceChildren(...subjects.map(s=>{const e=document.createElement('option');e.value=s;return e;}));
   const collection=[['','전체 노트',state.notes.length],...subjects.map(x=>[x,x,state.notes.filter(n=>n.subject===x).length])];
   $('subjects').replaceChildren(...collection.map(([id,label,count])=>{
@@ -702,6 +703,35 @@ $('logout').addEventListener('click',async ev=>{
   finally{button.disabled=false;}
 });
 window.addEventListener('beforeunload',ev=>{if(state.dirty){ev.preventDefault();ev.returnValue='';}});
+$('add-subject').addEventListener('click',()=>{
+  subjectForm.reset();
+  $('subject-status').hidden=true;
+  subjectDialog.showModal();
+});
+subjectForm.addEventListener('submit',async ev=>{
+  ev.preventDefault();
+  const status=$('subject-status'), submit=subjectForm.querySelector('[type="submit"]');
+  const name=subjectForm.elements.name.value.trim();
+  if(submit.disabled)return;
+  if(!name){
+    status.textContent='과목 이름을 입력해 주세요.';
+    status.hidden=false;
+    return;
+  }
+  submit.disabled=true;
+  status.hidden=true;
+  try{
+    const subject=await api('/api/subjects',jsonRequest('POST',{name}));
+    if(!state.subjects.includes(subject.name))state.subjects.push(subject.name);
+    state.subject=subject.name;
+    state.search='';$('search').value='';
+    renderSidebar();
+    subjectDialog.close();
+  }catch(error){
+    if(error.loginRequired)subjectDialog.close();
+    else{status.textContent=error.message;status.hidden=false;}
+  }finally{submit.disabled=false;}
+});
 noteForm.addEventListener('submit',async ev=>{
   ev.preventDefault();const fields=new FormData(noteForm),input={title:fields.get('title').trim(),subject:fields.get('subject').trim()};
   if(!input.title||!input.subject||state.busy)return;
@@ -715,7 +745,9 @@ noteForm.addEventListener('submit',async ev=>{
     const key=fields.get('template');
     const template=Object.hasOwn(noteTemplates,key)?noteTemplates[key]:null;
     if(template)note.body=template;
-    state.notes.unshift(note);state.subject='';state.search='';$('search').value='';
+    state.notes.unshift(note);
+    if(state.subject!==note.subject)state.subject='';
+    state.search='';$('search').value='';
     noteDialog.close();state.busy=false;selectNote(note.id);
     if(template){setTab('text');$('transcript').focus();dirty();}
   }
@@ -807,6 +839,8 @@ async function loadNotes(){
   try{
     const initial=await api('/api/notes');
     state.notes=initial.notes;state.ai=initial.aiAvailable;state.account=initial.account;
+    state.subjects=initial.subjects??[];
+    $('add-subject').hidden=!useSupabase;
     const email=state.account.email;
     $('account-email').textContent=email||'로그인됨';
     $('account-email').title=email||'';
