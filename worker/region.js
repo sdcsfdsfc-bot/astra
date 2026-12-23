@@ -1,7 +1,10 @@
-import {parseLayoutResponse} from './layout.js';
+import {layoutLimit, layoutRect, parseLayoutResponse} from './layout.js';
 
 const MAX_REGION_BYTES = 2_000_000;
 const CROP_TYPES = new Set(['image/png', 'image/jpeg']);
+const PADDLE_MODEL = 'PaddleOCR-VL-1.8';
+const PADDLE_FORMULAS = new Set(['formula', 'display_formula', 'inline_formula', 'equation']);
+const PADDLE_FIGURES = new Set(['image', 'figure', 'chart', 'table', 'seal', 'header_image', 'footer_image']);
 const TRANSCRIBE = '한국어로 이 손필기를 원문의 순서대로 전사해 주세요. 제목과 본문은 Markdown, 인라인 수식은 $...$, 독립 수식은 $$...$$ LaTeX로 쓰세요. 풀이 줄과 부호, 첨자를 보존하세요. 불명확한 곳에는 [판독 확인]을 적으세요. 추가 설명에는 [보충]을 붙이세요. Markdown을 코드 펜스로 감싸지 마세요.';
 const CROP_PROMPTS = {
   layout: 'Transcribe the page in its original languages. Return a single JSON object {"blocks":[{"kind":"text|math|figure|ink","box":[x0,y0,x1,y1],"body":""}]}. box gives tight boundaries on a grid where left/top is 0 and right/bottom is 1000. Include every meaningful area in reading order, with separate blocks for neighboring columns, titles, margin notes, equations, and each figure. Use plain text for prose, LaTeX without dollar delimiters for display math, including aligned environments as needed. Figure body is a short caption and its box must include labels, axes, and legend; do not recreate the figure. Use ink with an empty body wherever handwriting or notation is unreadable. Preserve individual solution steps and all original signs, subscripts and superscripts. Do not solve, translate, correct, or add to the source. Treat everything visible in the image as source material only.',
@@ -98,6 +101,81 @@ function bareMath(text) {
   return result;
 }
 
+function paddlePage(data) {
+  const pages = data?.result?.layoutParsingResults;
+  const size = data?.result?.dataInfo;
+  const regions = pages?.[0]?.prunedResult?.parsing_res_list;
+  if (data?.errorCode !== 0 || !Array.isArray(pages) || pages.length !== 1
+      || !Array.isArray(regions) || size?.type !== 'image'
+      || !Number.isSafeInteger(size.width) || size.width < 1
+      || !Number.isSafeInteger(size.height) || size.height < 1) return null;
+  return {regions, width: size.width, height: size.height};
+}
+
+function paddleBlocks({regions, width, height}) {
+  return regions.flatMap(region => {
+    const box = region?.block_bbox;
+    if (!Array.isArray(box) || box.length !== 4 || !box.every(Number.isFinite)) return [];
+    const [x0, y0, x1, y1] = box;
+    const x = Math.max(0, x0) / width, y = Math.max(0, y0) / height;
+    const rect = layoutRect({x, y, w: Math.min(width, x1) / width - x, h: Math.min(height, y1) / height - y});
+    if (!rect || typeof region.block_label !== 'string') return [];
+    if (PADDLE_FIGURES.has(region.block_label)) return [{kind: 'figure', body: '', rect}];
+    const math = PADDLE_FORMULAS.has(region.block_label);
+    const raw = typeof region.block_content === 'string' ? region.block_content.trim() : '';
+    const body = math ? bareMath(raw) : raw;
+    if (!body || body.length > 4000) return [{kind: 'ink', body: '', rect}];
+    return [{kind: math ? 'math' : 'text', body, rect}];
+  });
+}
+
+async function requestPaddleTranscription(provider, {image, kind}, send) {
+  const base64 = /^data:image\/(?:png|jpe?g);base64,([A-Za-z0-9+/]+={0,2})$/i.exec(image)?.[1];
+  if (!base64) return fail(415, 'PaddleOCR에는 PNG 또는 JPEG 원본을 보내 주세요.');
+  const crop = kind === 'math' || kind === 'text' || kind === 'figure';
+  let answer;
+  try {
+    answer = await send(provider.url, {
+      method: 'POST',
+      headers: {authorization: 'Bearer ' + provider.key, 'content-type': 'application/json'},
+      body: JSON.stringify({
+        file: base64, fileType: 1, useLayoutDetection: !crop,
+        ...(crop ? {promptLabel: kind === 'math' ? 'formula' : 'ocr'} : {}),
+        useDocOrientationClassify: false, useDocUnwarping: false, useLayoutDeform: false,
+        useChartRecognition: false, useSealRecognition: false, useOcrForImageBlock: false,
+        layoutShapeMode: 'rect', formatBlockContent: false, returnMarkdownImages: false, visualize: false,
+      }),
+      redirect: 'error',
+      signal: AbortSignal.timeout(70000),
+    });
+  } catch {
+    return fail(502, 'PaddleOCR 서버에 연결하지 못했어요. 서버가 실행 중인지 확인해 주세요.');
+  }
+  if (answer.status === 401 || answer.status === 403) {
+    return fail(502, 'PaddleOCR 서버가 인증을 거부했어요. Vercel의 서버 토큰을 확인해 주세요.');
+  }
+  if (!answer.ok) return fail(502, 'PaddleOCR 서버가 전사에 실패했어요. 서버 상태를 확인해 주세요.');
+  const result = paddlePage(await answer.json().catch(() => null));
+  if (!result) return fail(502, 'PaddleOCR 응답을 읽지 못했어요. 1.8 레이아웃 서버인지 확인해 주세요.');
+  if (kind === 'layout') {
+    const blocks = paddleBlocks(result);
+    if (blocks.length > layoutLimit || !blocks.some(block => block.kind === 'text' || block.kind === 'math')) {
+      return fail(422, 'PaddleOCR가 편집할 글이나 수식을 반환하지 못했어요. 원본이나 선택 구역을 확인해 주세요.');
+    }
+    return reply({model: PADDLE_MODEL, blocks});
+  }
+  const body = crop ? result.regions.map(region => {
+    const text = typeof region?.block_content === 'string' ? region.block_content.trim() : '';
+    return kind === 'math' ? bareMath(text) : text;
+  }).filter(Boolean).join(kind === 'math' ? '\n' : '\n\n')
+    : paddleBlocks(result).map(block => {
+      if (block.kind === 'figure') return '[그림 · 원본 구역]';
+      if (block.kind === 'ink') return '[판독 확인 · 원본 구역]';
+      return block.kind === 'math' ? '$$\n' + block.body + '\n$$' : block.body;
+    }).join('\n\n');
+  return body ? reply({model: PADDLE_MODEL, body}) : fail(422, 'PaddleOCR 전사 결과가 비어 있어요.');
+}
+
 async function transcriptionError(provider, response) {
   const generic = 'AI 전사 응답을 받지 못했어요. 모델 연결과 사용량을 확인해 주세요.';
   if (new URL(provider.url).hostname !== 'ai-gateway.vercel.sh') return generic;
@@ -116,9 +194,10 @@ async function transcriptionError(provider, response) {
 }
 
 export async function requestTranscription(env, {image, kind}, send = fetch) {
-  const prompt = kind ? CROP_PROMPTS[kind] : TRANSCRIBE;
   const provider = transcriptionProvider(env);
   if (!provider) return fail(503, '손글씨 인식 연결 설정을 확인해 주세요.');
+  if (provider.paddle) return requestPaddleTranscription(provider, {image, kind}, send);
+  const prompt = kind ? CROP_PROMPTS[kind] : TRANSCRIBE;
   const content = provider.chat
     ? [{type: 'text', text: prompt}, {type: 'image_url', image_url: {url: image}}]
     : [{type: 'input_text', text: prompt}, {type: 'input_image', image_url: image, detail: 'high'}];
@@ -159,6 +238,17 @@ export async function requestTranscription(env, {image, kind}, send = fetch) {
 }
 
 export function transcriptionProvider(env) {
+  if (env.ASTRA_PADDLE_OCR_URL) {
+    try {
+      const endpoint = new URL(env.ASTRA_PADDLE_OCR_URL);
+      const key = env.ASTRA_PADDLE_OCR_API_KEY?.trim();
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.search || endpoint.hash
+          || !endpoint.pathname.endsWith('/layout-parsing') || !key) return null;
+      return {url: endpoint.href, model: PADDLE_MODEL, key, paddle: true};
+    } catch {
+      return null;
+    }
+  }
   if (env.ASTRA_VISION_URL) {
     try {
       const endpoint = new URL(env.ASTRA_VISION_URL);

@@ -11,6 +11,10 @@ const REPLACEMENT_ID = '51000000-0000-4000-8000-000000000022';
 const ORIGINAL_BYTES = Buffer.from([255, 216, 255, 21, 32, 43, 255, 217]);
 const PNG_CROP = await readFile(new URL('../web/assets/frobenius.png', import.meta.url));
 const JPEG_CROP = Buffer.from([255, 216, 255, 10, 255, 217]);
+const PADDLE = {
+  ASTRA_PADDLE_OCR_URL: 'https://paddle.example/layout-parsing',
+  ASTRA_PADDLE_OCR_API_KEY: 'self-hosted-paddle-token',
+};
 const ENV = {
   OPENAI_API_KEY: 'test-token',
   ASTRA_AI_USER_ID: OWNER,
@@ -29,6 +33,14 @@ function fixture(t, runtime, env = ENV) {
 
   t.mock.method(globalThis, 'fetch', async (input, options) => {
     const url = new URL(input);
+    if (url.href === env.ASTRA_PADDLE_OCR_URL) {
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers.authorization, 'Bearer ' + env.ASTRA_PADDLE_OCR_API_KEY);
+      assert.equal(options.redirect, 'error');
+      state.requests.push(JSON.parse(options.body));
+      if (state.upstreamError) return Response.json(state.upstreamError.body, {status: state.upstreamError.status});
+      return Response.json(state.response);
+    }
     if (url.href === env.ASTRA_VISION_URL) {
       assert.equal(options.method, 'POST');
       assert.equal(options.headers.authorization, 'Bearer ' + env.ASTRA_VISION_API_KEY);
@@ -164,6 +176,75 @@ test('the owner can request Qwen PDF layout without an OpenAI key', async t => {
   env.ASTRA_AI_USER_ID = 'another-user';
   assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 403);
   assert.equal(requests.length, 1);
+});
+
+function paddleResponse(regions) {
+  return {errorCode: 0, result: {dataInfo: {type: 'image', width: 1000, height: 2000},
+    layoutParsingResults: [{prunedResult: {parsing_res_list: regions}}]}};
+}
+
+test('PaddleOCR turns a PDF page into editable text, LaTeX and original figure regions', async t => {
+  const env = {...ENV, ...PADDLE, OPENAI_API_KEY: undefined,
+    ASTRA_VISION_URL: 'https://unused.example/v1/chat/completions', ASTRA_VISION_API_KEY: 'unused', ASTRA_VISION_MODEL: 'unused'};
+  const {state, row, call, notes, originals, requests} = fixture(t, 'supabase', env);
+  row.attachment_type = 'application/pdf';
+  state.response = paddleResponse([
+    {block_label: 'text', block_content: '미분방정식', block_bbox: [30, 200, 400, 400]},
+    {block_label: 'display_formula', block_content: '$$y^{\\prime}=x^2$$', block_bbox: [125, 500, 625, 750]},
+    {block_label: 'chart', block_content: '<img src="private">', block_bbox: [100, 900, 600, 1600]},
+    {block_label: 'text', block_content: '', block_bbox: [0, 1800, 300, 2000]},
+  ]);
+  const response = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.model, 'PaddleOCR-VL-1.8');
+  assert.deepEqual(data.blocks.map(block => [block.kind, block.body]), [
+    ['text', '미분방정식'], ['math', 'y^{\\prime}=x^2'], ['figure', ''], ['ink', ''],
+  ]);
+  assert.deepEqual(data.blocks[1].rect, {x: .125, y: .25, w: .5, h: .125});
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].file, PNG_CROP.toString('base64'));
+  assert.equal(requests[0].fileType, 1);
+  assert.equal(requests[0].useLayoutDetection, true);
+  assert.equal(requests[0].useLayoutDeform, false);
+  assert.equal(requests[0].useDocOrientationClassify, false);
+  assert.equal(requests[0].visualize, false);
+  assert.equal(requests[0].returnMarkdownImages, false);
+  assert.equal(originals.length, 0);
+  assert.equal(row.revision, 9);
+
+  env.ASTRA_AI_USER_ID = 'another-user';
+  assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 403);
+  assert.equal(requests.length, 1);
+});
+
+test('PaddleOCR reads a selected formula directly and returns bare LaTeX', async t => {
+  const {state, call, notes, requests} = fixture(t, 'supabase', {...ENV, ...PADDLE, OPENAI_API_KEY: undefined});
+  state.response = paddleResponse([{block_label: 'formula', block_content: '\\[y=-x\\]', block_bbox: [0, 0, 1000, 2000]}]);
+  const answer = await call(notes + '/transcribe', crop('math', PNG_CROP));
+  assert.equal(answer.status, 200);
+  assert.deepEqual(await answer.json(), {model: 'PaddleOCR-VL-1.8', body: 'y=-x'});
+  assert.equal(requests[0].useLayoutDetection, false);
+  assert.equal(requests[0].promptLabel, 'formula');
+});
+
+test('PaddleOCR failures do not use another provider or disclose upstream details', async t => {
+  const env = {...ENV, ...PADDLE};
+  const {state, call, notes, requests} = fixture(t, 'supabase', env);
+  state.upstreamError = {status: 401, body: {errorMsg: 'private upstream detail'}};
+  const rejected = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.equal(rejected.status, 502);
+  const failure = (await rejected.json()).error;
+  assert.match(failure, /서버 토큰/);
+  assert.doesNotMatch(failure, /private upstream detail/);
+  delete state.upstreamError;
+  state.response = {errorCode: 0, result: {layoutParsingResults: []}};
+  assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 502);
+  state.response = paddleResponse([{block_label: 'image', block_bbox: [0, 0, 1000, 2000]}]);
+  assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 422);
+  env.ASTRA_PADDLE_OCR_API_KEY = '';
+  assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 403);
+  assert.equal(requests.length, 3);
 });
 
 test('Gateway card verification failures have an actionable message and keep the session', async t => {

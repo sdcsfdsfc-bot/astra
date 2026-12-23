@@ -6,23 +6,33 @@ import {extractPdfLayout, layoutMarkdown, mergeRecognizedLayout} from '../dist/v
 import {requestTranscription, selectedRegion, transcriptionProvider} from '../worker/region.js';
 
 const [input, output, mode] = process.argv.slice(2);
-if (!input || !output || process.argv.length > 5 || ![undefined, '--local-ollama', '--layout-only'].includes(mode)) {
-  throw new Error('Usage: node scripts/check-qwen-document.mjs INPUT.pdf OUTPUT_DIR [--local-ollama|--layout-only]');
+const modes = [undefined, '--local-ollama', '--layout-only', '--paddle-ocr', '--local-paddle-ocr'];
+if (!input || !output || process.argv.length > 5 || !modes.includes(mode)) {
+  throw new Error('Usage: node scripts/check-qwen-document.mjs INPUT.pdf OUTPUT_DIR [--local-ollama|--layout-only|--paddle-ocr|--local-paddle-ocr]');
 }
 
-const local = mode === '--local-ollama';
+const localOllama = mode === '--local-ollama';
+const localPaddle = mode === '--local-paddle-ocr';
+const paddle = localPaddle || mode === '--paddle-ocr';
 const layoutOnly = mode === '--layout-only';
-const env = {
-  ASTRA_VISION_MODEL: process.env.ASTRA_VISION_MODEL || (local ? 'qwen3-vl:4b-instruct' : 'Qwen/Qwen3-VL-4B-Instruct'),
-  ASTRA_VISION_URL: local ? 'https://ollama-local.invalid/v1/chat/completions' : process.env.ASTRA_VISION_URL,
-  ASTRA_VISION_API_KEY: local ? 'ollama' : process.env.ASTRA_VISION_API_KEY,
+const env = paddle ? {
+  ASTRA_PADDLE_OCR_URL: localPaddle ? 'https://paddle-local.invalid/layout-parsing' : process.env.ASTRA_PADDLE_OCR_URL,
+  ASTRA_PADDLE_OCR_API_KEY: localPaddle ? 'local-paddle' : process.env.ASTRA_PADDLE_OCR_API_KEY,
+} : {
+  ASTRA_VISION_MODEL: process.env.ASTRA_VISION_MODEL || (localOllama ? 'qwen3-vl:4b-instruct' : 'Qwen/Qwen3-VL-4B-Instruct'),
+  ASTRA_VISION_URL: localOllama ? 'https://ollama-local.invalid/v1/chat/completions' : process.env.ASTRA_VISION_URL,
+  ASTRA_VISION_API_KEY: localOllama ? 'ollama' : process.env.ASTRA_VISION_API_KEY,
 };
-if (!layoutOnly && (!env.ASTRA_VISION_URL || !transcriptionProvider(env))) {
-  throw new Error('Set ASTRA_VISION_URL and ASTRA_VISION_API_KEY, or start Ollama and use --local-ollama.');
+const provider = transcriptionProvider(env);
+if (!layoutOnly && !provider) {
+  throw new Error(paddle ? 'Set ASTRA_PADDLE_OCR_URL and ASTRA_PADDLE_OCR_API_KEY, or use --local-paddle-ocr.'
+    : 'Set ASTRA_VISION_URL and ASTRA_VISION_API_KEY, or start Ollama and use --local-ollama.');
 }
 
 // Only this standalone CLI uses loopback. Astra's deployed API still requires authenticated HTTPS.
-const send = local ? (_url, options) => fetch('http://127.0.0.1:11434/v1/chat/completions', {
+const localUrl = localPaddle ? 'http://127.0.0.1:8080/layout-parsing'
+  : localOllama ? 'http://127.0.0.1:11434/v1/chat/completions' : null;
+const send = localUrl ? (_url, options) => fetch(localUrl, {
   ...options, signal: AbortSignal.timeout(300_000),
 }) : fetch;
 const bytes = await readFile(input);
@@ -31,8 +41,8 @@ const task = getDocument({data: Uint8Array.from(bytes), isEvalSupported: false, 
 
 const summary = {
   input: basename(input), sha256: createHash('sha256').update(bytes).digest('hex'),
-  mode: layoutOnly ? 'layout-only' : local ? 'local-ollama' : 'https',
-  model: layoutOnly ? null : env.ASTRA_VISION_MODEL,
+  mode: mode ? mode.slice(2) : 'https',
+  model: layoutOnly ? null : provider.model,
   pages: [],
 };
 const counts = blocks => Object.fromEntries(['text', 'math', 'figure', 'ink'].map(kind =>
@@ -81,7 +91,7 @@ try {
     document.canvasFactory.destroy(capture);
     if (!image) throw new Error(`Page ${number} exceeds Astra's image size limit.`);
 
-    console.log(`Page ${number} of ${document.numPages} · ${layoutOnly ? 'PDF layout' : env.ASTRA_VISION_MODEL}`);
+    console.log(`Page ${number} of ${document.numPages} · ${summary.model || 'PDF layout'}`);
     const result = layoutOnly ? {status: 'layout-only'} : await recognize(image);
     const blocks = mergeRecognizedLayout(layout, result.blocks);
     const pageResult = {page: number, ...result, native: counts(layout), final: counts(blocks)};

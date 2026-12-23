@@ -95,7 +95,7 @@ const server = createServer(async (request, response) => {
       if (kind === 'layout') {
         layoutRequests++;
         if (layoutRequests === rejectLayoutRequest) return send({error: 'Model unavailable'}, 'application/json', 502);
-        return send({blocks: [{kind: 'math', body: 'P_2(x)=x^2',
+        return send({model: 'PaddleOCR-VL-1.8', blocks: [{kind: 'math', body: 'P_2(x)=x^2',
           rect: {x: .47, y: .36, w: .25, h: .12}}]});
       }
       visionBytes = image.length;
@@ -135,7 +135,7 @@ try {
     let ready = false;
     for (let i = 0; i < 36; i++) {
       const result = await fetch(origin + '/document-editor.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
-      if (result?.ok && (await result.text()).includes("field('transcribe')")) { ready = true; break; }
+      if (result?.ok && (await result.text()).includes('PaddleOCR 전사 적용')) { ready = true; break; }
       await delay(5000);
     }
     assert.ok(ready, 'The new layout editor was not served by the production domain.');
@@ -231,8 +231,8 @@ try {
   assert.match(markdown, /^## 1쪽\n\nPAGE로 고친 글자\n\n## 2쪽\n\n수식 \$y=x\^2\$/);
   await setMode('layout');
   await run.click();
-  await waitStatus('AI가 글·수식 초안을 만들었어요.');
-  assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'AI 전사 적용');
+  await waitStatus('PaddleOCR-VL-1.8로 글·수식 초안을 만들었어요.');
+  assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'PaddleOCR 전사 적용');
   assert.equal(layoutRequests, 1);
   const layoutMath = dialog.locator('.doc-layout-math');
   const layoutFigure = dialog.locator('.doc-layout-figure');
