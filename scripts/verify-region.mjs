@@ -34,6 +34,7 @@ function fixture(t, runtime, env = ENV) {
       assert.equal(options.headers.authorization, 'Bearer ' + env.ASTRA_VISION_API_KEY);
       assert.equal(options.redirect, 'error');
       state.requests.push(JSON.parse(options.body));
+      if (state.upstreamError) return Response.json(state.upstreamError.body, {status: state.upstreamError.status});
       return Response.json({choices: [{message: {content: state.response}, finish_reason: 'stop'}]});
     }
     if (url.origin === 'https://api.openai.com') {
@@ -163,6 +164,24 @@ test('the owner can request Qwen PDF layout without an OpenAI key', async t => {
   env.ASTRA_AI_USER_ID = 'another-user';
   assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 403);
   assert.equal(requests.length, 1);
+});
+
+test('Gateway card verification failures have an actionable message and keep the session', async t => {
+  const env = {
+    ...ENV, OPENAI_API_KEY: undefined,
+    ASTRA_VISION_URL: 'https://ai-gateway.vercel.sh/v1/chat/completions',
+    ASTRA_VISION_MODEL: 'alibaba/qwen3-vl-235b-a22b-instruct',
+    ASTRA_VISION_API_KEY: 'test-gateway-token',
+  };
+  const {state, row, call, notes} = fixture(t, 'supabase', env);
+  row.attachment_type = 'application/pdf';
+  state.upstreamError = {status: 403, body: {error: {type: 'customer_verification_required', message: 'upstream detail'}}};
+  const response = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /결제수단 확인/);
+  state.upstreamError.body.error.type = 'restricted_model';
+  const other = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.doesNotMatch((await other.json()).error, /결제수단|upstream detail/);
 });
 
 for (const runtime of ['supabase', 'cloudflare']) {

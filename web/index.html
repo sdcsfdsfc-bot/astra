@@ -121,7 +121,6 @@
         <input type="number" min="1" step="1" value="1" data-doc="page" aria-label="쪽 번호">
         <span data-doc="count"></span>
         <button type="button" class="btn compact" data-doc="next" aria-label="다음 쪽">›</button>
-        <button type="button" class="btn compact" data-doc="pick" aria-pressed="false">구역 선택</button>
       </div>
       <div class="doc-paper">
         <div class="doc-canvas-frame">
@@ -139,21 +138,22 @@
         <button type="button" class="btn compact" data-doc="preview" aria-pressed="false">수식 미리보기</button>
       </div>
       <div class="doc-recognition">
-        <button type="button" class="btn compact primary" data-doc="layout">배치 자동 전사</button>
-        <button type="button" class="btn compact" data-doc="extract">PDF 텍스트 읽기</button>
-        <button type="button" class="btn compact" data-doc="printed">인쇄 글자 OCR</button>
-        <button type="button" class="btn compact" data-doc="recognize">손글씨·수식 인식</button>
-        <label class="btn compact doc-import" data-doc="import">PAGE XML 가져오기<input type="file" accept=".xml,application/xml,text/xml" data-doc="xml"></label>
+        <button type="button" class="btn compact primary" data-doc="transcribe">전사하기</button>
+        <span data-doc="action-scope" class="doc-action-scope" hidden></span>
+        <span data-doc="model-state" class="doc-model-state"></span>
+        <button type="button" class="btn compact" data-doc="stop" hidden>중단</button>
       </div>
-      <p data-doc="guide" class="doc-guide"></p>
-      <details data-doc="range" class="doc-range" hidden>
-        <summary>여러 쪽 읽기</summary>
-        <div class="doc-range-inputs">
-          <label>시작 쪽 <input data-doc="first" type="number" min="1" step="1" value="1"></label>
-          <label>마지막 쪽 <input data-doc="last" type="number" min="1" step="1" value="1"></label>
-          <label>방식 <select data-doc="method"><option value="layout">배치 자동 전사</option><option value="text">PDF 텍스트</option><option value="printed">인쇄 글자 OCR</option><option value="vision">손글씨·수식 인식</option></select></label>
-          <button type="button" class="btn compact" data-doc="convert">범위 변환</button>
-          <button type="button" class="btn compact" data-doc="stop" hidden>변환 중단</button>
+      <details data-doc="options" class="doc-options">
+        <summary>전사 옵션</summary>
+        <div class="doc-option-controls">
+          <label>대상 <select data-doc="target"><option value="page">현재 쪽</option><option value="all">문서 전체</option><option value="range">쪽 범위</option><option value="crop">선택 구역</option><option value="block">선택 블록</option></select></label>
+          <label>방식 <select data-doc="method"><option value="layout">자동 · 원본 배치 유지</option><option value="text">PDF 텍스트</option><option value="printed">인쇄 글자 OCR</option><option value="vision">AI 글·수식만</option></select></label>
+          <div data-doc="range" class="doc-page-range" hidden>
+            <label>시작 쪽 <input data-doc="first" type="number" min="1" step="1" value="1"></label>
+            <label>마지막 쪽 <input data-doc="last" type="number" min="1" step="1" value="1"></label>
+          </div>
+          <button type="button" class="btn compact" data-doc="pick" aria-pressed="false" hidden>구역 선택</button>
+          <label class="btn compact doc-import" data-doc="import">PAGE XML 가져오기<input type="file" accept=".xml,application/xml,text/xml" data-doc="xml"></label>
         </div>
       </details>
       <textarea data-doc="editor" aria-label="이 쪽의 전사 내용" maxlength="100000" spellcheck="false" placeholder="글과 수식을 인식한 뒤 원본을 보며 고칠 수 있어요."></textarea>
@@ -169,7 +169,6 @@
         <form data-layout="properties" class="doc-block-editor" hidden>
           <div class="doc-layout-controls">
             <label>종류<select data-layout="kind"><option value="text">글</option><option value="math">수식</option><option value="figure">그림</option><option value="ink">판독 대기</option></select></label>
-            <button type="button" class="btn compact" data-layout="read">이 구역 인식</button>
             <button type="button" class="btn compact" data-layout="draw" hidden>편집 가능한 선으로</button>
           </div>
           <label>블록 내용<textarea data-layout="body" rows="3" maxlength="4000" spellcheck="false"></textarea></label>
@@ -191,7 +190,7 @@
         </form>
         <p data-layout="status" role="status" class="doc-layout-status"></p>
       </div>
-      <div class="doc-review">
+      <div class="doc-review" data-doc="review" hidden>
         <span data-doc="uncertain-count"></span>
         <button class="btn compact" type="button" data-doc="uncertain">다음 판독 확인</button>
       </div>
@@ -199,9 +198,14 @@
   </div>
   <footer class="doc-dialog-footer">
     <p role="status" data-doc="status"></p>
-    <button class="btn" type="button" data-doc="export-all">문서 Markdown 저장</button>
-    <button class="btn" type="button" data-doc="download">쪽 Markdown 저장</button>
-    <button class="btn primary" type="button" data-doc="apply">이 쪽 저장</button>
+    <details class="doc-export" data-doc="export" hidden>
+      <summary>Markdown 내보내기</summary>
+      <div>
+        <button class="btn compact" type="button" data-doc="export-all">문서 Markdown 저장</button>
+        <button class="btn compact" type="button" data-doc="download">쪽 Markdown 저장</button>
+      </div>
+    </details>
+    <button class="btn" type="button" data-doc="apply">이 쪽 저장</button>
   </footer>
 </dialog>
 <dialog id="subject-dialog" aria-labelledby="subject-dialog-title">

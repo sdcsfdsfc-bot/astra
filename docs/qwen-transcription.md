@@ -40,4 +40,4 @@ Vercel의 **Astra → Settings → Environment Variables**에서 아래 항목�
 | `ASTRA_VISION_API_KEY` | 모델 서버의 인증 토큰 |
 | `ASTRA_AI_USER_ID` | Supabase **Authentication → Users**에서 복사한 Astra 운영 계정 UID |
 
-Vercel을 재배포한 뒤 위 UID의 계정으로 Astra에 로그인합니다. PDF 노트의 **문서 전사 → 배치 자동 전사**를 눌러 위치와 글자를 확인합니다. `check-qwen-document.mjs`를 `--local-ollama` 없이 실행하면 현재 셸의 `ASTRA_VISION_URL`, `ASTRA_VISION_MODEL`, `ASTRA_VISION_API_KEY`로 같은 HTTPS 서비스에 요청할 수 있습니다. 이 과정에는 OpenAI API 키가 필요 없습니다.
+Vercel을 재배포한 뒤 위 UID의 계정으로 Astra에 로그인합니다. PDF 노트의 **문서 전사 → 전사하기**를 누르고 **AI 전사 적용**이 표시됐는지 확인합니다. **전사 옵션**에서 여러 쪽을 선택할 수 있습니다. `check-qwen-document.mjs`를 `--local-ollama` 없이 실행하면 현재 셸의 `ASTRA_VISION_URL`, `ASTRA_VISION_MODEL`, `ASTRA_VISION_API_KEY`로 같은 HTTPS 서비스에 요청할 수 있습니다. 이 과정에는 OpenAI API 키가 필요 없습니다.

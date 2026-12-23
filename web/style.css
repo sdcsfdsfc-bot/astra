@@ -136,24 +136,31 @@ dialog textarea{resize:vertical}dialog p{font-size:.92rem;color:#4f6257;margin-b
 .doc-crop{position:absolute;pointer-events:none;border:2px solid #237e5d;background:#2bb18128}
 .doc-line-marker{border-color:#9c6218;background:#ffc85d50}
 .doc-save-state{color:#21614f}
-.doc-recognition{padding-bottom:3px}
-.doc-recognition .doc-import{position:relative;cursor:pointer;display:inline-flex;align-items:center;margin:0}
+.doc-recognition{padding-block:10px 6px;gap:10px}
+.doc-recognition [data-doc=transcribe]{min-height:38px;padding-inline:17px}
+.doc-action-scope{font-size:.78rem;color:var(--deep)}
+.doc-model-state{font-size:.78rem;color:var(--muted);background:#f1f5f3;border-radius:999px;padding:4px 9px}
+.doc-model-state[data-state=model]{color:#17503e;background:#e5f4ec}
+.doc-model-state[data-state=error]{color:#813b27;background:#fbebe6}
+.doc-options .doc-import{position:relative;cursor:pointer;display:inline-flex;align-items:center;margin:0}
 .doc-import input{position:absolute;left:0;top:0;opacity:0;width:100%;height:100%;cursor:pointer}
 .doc-import:focus-within{outline:2px solid #21614f;outline-offset:2px}
 .doc-import:has(input:disabled){opacity:.55;cursor:default}
-.doc-draft .doc-guide{font-size:.77rem;color:var(--muted);margin:1px 12px 7px}
 .doc-draft textarea,.doc-draft .doc-preview{flex:1;min-height:150px;margin:0 12px;width:calc(100% - 24px);resize:none}
 .doc-draft textarea{border-radius:9px;background:#fbfdfb;line-height:1.7;padding:12px;font-size:1rem}
 .doc-draft .doc-preview{overflow:auto;border:1px solid var(--line);border-radius:9px;padding:12px}
 .doc-review{justify-content:flex-end;font-size:.82rem;color:#7b551e}
-.doc-range{margin:0 12px 7px;font-size:.83rem}
-.doc-range > summary{cursor:pointer;color:#21614f;width:max-content}
-.doc-range-inputs{display:flex;align-items:end;gap:5px;flex-wrap:wrap}
-.doc-range-inputs label{margin:3px 0 0;font-size:.77rem}
-.doc-range-inputs input{width:63px}
-.doc-range-inputs select{font-size:.81rem}
+.doc-options{margin:0 12px 9px;font-size:.83rem}
+.doc-options > summary,.doc-export > summary{cursor:pointer;color:#21614f;width:max-content}
+.doc-option-controls,.doc-page-range,.doc-export > div{display:flex;align-items:end;gap:8px;flex-wrap:wrap}
+.doc-option-controls{padding:8px 0 2px}
+.doc-option-controls label{margin:0;font-size:.77rem}
+.doc-page-range input{width:68px}
+.doc-option-controls select,.doc-export{font-size:.83rem}
+.doc-export > div{padding-top:6px}
 .doc-dialog-footer{justify-content:flex-end;border-top:1px solid var(--line);flex-wrap:wrap}
 .doc-dialog-footer > p{flex:1;min-width:190px;margin:0;color:#36584a}
+.doc-dialog-footer > p:empty{display:none}
 .reading-document-page{border-top:1px solid var(--line);padding:8px 0}
 @media(max-width:720px){
   #document-dialog{width:calc(100vw - 14px)}
