@@ -164,10 +164,11 @@ try {
   }
   async function setMode(method, target = 'page') {
     await openOptions();
-    await dialog.getByLabel('대상', {exact: true}).selectOption(target);
-    await dialog.getByLabel('방식', {exact: true}).selectOption(method);
+    await dialog.locator('[data-doc=target]').selectOption(target);
+    await dialog.locator('[data-doc=method]').selectOption(method);
   }
   await run.waitFor();
+  await page.waitForFunction(() => !document.querySelector('[data-doc=transcribe]').disabled);
   assert.equal(await run.count(), 1);
   assert.equal(await options.evaluate(element => element.open), false);
   assert.equal(await dialog.getByRole('button', {name: /배치 자동 전사|PDF 텍스트 읽기|인쇄 글자 OCR|손글씨·수식 인식|범위 변환/}).count(), 0);
