@@ -134,8 +134,8 @@ try {
   if (origin !== fixture) {
     let ready = false;
     for (let i = 0; i < 36; i++) {
-      const result = await fetch(origin + '/figure-evidence.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
-      if (result?.ok && (await result.text()).includes('inkFigures')) { ready = true; break; }
+      const result = await fetch(origin + '/document-editor.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
+      if (result?.ok && (await result.text()).includes("field('transcribe')")) { ready = true; break; }
       await delay(5000);
     }
     assert.ok(ready, 'The new layout editor was not served by the production domain.');
@@ -167,6 +167,7 @@ try {
     await dialog.getByLabel('대상', {exact: true}).selectOption(target);
     await dialog.getByLabel('방식', {exact: true}).selectOption(method);
   }
+  await run.waitFor();
   assert.equal(await run.count(), 1);
   assert.equal(await options.evaluate(element => element.open), false);
   assert.equal(await dialog.getByRole('button', {name: /배치 자동 전사|PDF 텍스트 읽기|인쇄 글자 OCR|손글씨·수식 인식|범위 변환/}).count(), 0);
