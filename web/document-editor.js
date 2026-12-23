@@ -342,6 +342,9 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   overlay.hidden = true;
   highlight.hidden = true;
   composition.hidden = true;
+  method.value = 'layout';
+  target.value = 'page';
+  field('options').open = field('export').open = false;
   dialog.removeAttribute('aria-busy');
   dialog.showModal();
   refresh();
@@ -643,9 +646,6 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
     firstPage.value = '1';
     lastPage.value = String(count);
-    method.value = 'layout';
-    target.value = 'page';
-    field('options').open = field('export').open = false;
     if (!signal.aborted) await showPage(Math.min(count, initialPage || 1));
   } catch (error) {
     if (!signal.aborted) setMessage(error?.name === 'PasswordException'
