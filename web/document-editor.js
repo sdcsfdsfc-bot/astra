@@ -320,7 +320,8 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       const blocks = mergeRecognizedLayout(local, response.blocks);
       const original = new Set(local);
       const recognized = blocks.some(block => !original.has(block) && ['text', 'math'].includes(block.kind));
-      return recognized ? {blocks, recognized} : {blocks: local, recognized, issue: 'AI가 편집할 글이나 수식을 반환하지 못했어요.'};
+      return recognized ? {blocks, recognized, model: response.model}
+        : {blocks: local, recognized, issue: 'AI가 편집할 글이나 수식을 반환하지 못했어요.'};
     } catch (error) {
       return {blocks: local, recognized: false, issue: error.message};
     }
@@ -508,13 +509,15 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   async function transcribePage(mode, crop) {
     if (mode === 'layout') {
       setMessage('원본에서 글과 그림의 위치를 찾는 중…');
-      const {blocks, recognized, issue} = await readLayout();
+      const {blocks, recognized, issue, model} = await readLayout();
       if (signal.aborted) return;
       const keepDraft = Boolean(issue && (currentText().trim() || layouts.has(page)));
       if (!keepDraft) setLayout(blocks);
       const pending = blocks.filter(block => block.kind === 'ink').length;
       const detail = pending ? ' 판독 대기 ' + pending + '곳은 원본으로 남겼어요.' : '';
-      if (recognized) showOutcome('model', 'AI 전사 적용', 'AI가 글·수식 초안을 만들었어요.' + detail);
+      if (recognized && model === 'PaddleOCR-VL-1.8') {
+        showOutcome('model', 'PaddleOCR 전사 적용', 'PaddleOCR-VL-1.8로 글·수식 초안을 만들었어요.' + detail);
+      } else if (recognized) showOutcome('model', 'AI 전사 적용', 'AI가 글·수식 초안을 만들었어요.' + detail);
       else if (issue) showOutcome('error', 'AI 전사 실패', issue + (keepDraft
         ? ' 기존 초안을 유지했어요.' : ' 원본 배치만 표시했어요.' + detail));
       else showOutcome('local', '원본 배치만', '원본 배치를 표시했어요. 손글씨·수식 자동 전사에는 AI 연결이 필요해요.');
