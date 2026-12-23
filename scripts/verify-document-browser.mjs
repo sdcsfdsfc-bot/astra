@@ -157,16 +157,32 @@ try {
   const dialog = page.getByRole('dialog', {name: '문서 전사'});
   const field = dialog.getByRole('textbox', {name: '이 쪽의 전사 내용'});
   const waitStatus = (text, timeout) => dialog.getByText(text, {exact: false}).waitFor({timeout});
-  await dialog.getByRole('button', {name: 'PDF 텍스트 읽기'}).click({timeout: 15000});
+  const run = dialog.getByRole('button', {name: '전사하기', exact: true});
+  const options = dialog.locator('[data-doc=options]');
+  async function openOptions() {
+    if (!await options.evaluate(element => element.open)) await options.locator('summary').click();
+  }
+  async function setMode(method, target = 'page') {
+    await openOptions();
+    await dialog.getByLabel('대상', {exact: true}).selectOption(target);
+    await dialog.getByLabel('방식', {exact: true}).selectOption(method);
+  }
+  assert.equal(await run.count(), 1);
+  assert.equal(await options.evaluate(element => element.open), false);
+  assert.equal(await dialog.getByRole('button', {name: /배치 자동 전사|PDF 텍스트 읽기|인쇄 글자 OCR|손글씨·수식 인식|범위 변환/}).count(), 0);
+  await setMode('text');
+  await run.click({timeout: 15000});
   await page.waitForFunction(() => document.querySelector('[data-doc=editor]').value.includes('CALCULUS NOTES'));
   assert.equal(await field.inputValue(), 'CALCULUS NOTES\nLecture transcript');
   assert.ok(await dialog.evaluate(node => node.scrollWidth <= node.clientWidth + 1), 'iPad layout stays in the viewport');
 
-  await dialog.getByRole('button', {name: '인쇄 글자 OCR'}).click();
+  await setMode('printed');
+  await run.click();
   await waitStatus('인쇄 글자를 읽었어요.', 35_000);
   assert.match(await field.inputValue(), /CALCULUS NOTES/i);
 
   const xml = '<PcGts xmlns="http://schema.primaresearch.org/PAGE/gts/pagecontent/2019-07-15"><Page imageWidth="500" imageHeight="650"><TextRegion id="t1"><TextLine><Coords points="30,90 320,90 320,130 30,130"/><TextEquiv><Unicode>PAGE로 고친 글자</Unicode></TextEquiv></TextLine></TextRegion></Page></PcGts>';
+  await openOptions();
   await dialog.getByLabel('PAGE XML 가져오기').setInputFiles({name: 'page.xml', mimeType: 'application/xml', buffer: Buffer.from(xml)});
   await waitStatus('eScriptorium에서 전사한 줄을 읽었어요.');
   const canvas = dialog.locator('[data-doc=canvas]');
@@ -180,14 +196,16 @@ try {
   assert.equal(note.board.sourceBlocks[0].documentLines[0].text, 'PAGE로 고친 글자');
 
   await dialog.getByRole('button', {name: '다음 쪽'}).click();
-  await dialog.getByRole('button', {name: 'PDF 텍스트 읽기'}).click();
+  await setMode('text');
+  await run.click();
   await waitStatus('이 쪽에는 PDF 텍스트가 없어요.');
+  await setMode('vision', 'crop');
   await dialog.getByRole('button', {name: '구역 선택'}).click();
   const cropArea = await canvas.boundingBox();
   await canvas.click({position: {x: cropArea.width * .14, y: cropArea.height * .09}});
   await canvas.click({position: {x: cropArea.width * .67, y: cropArea.height * .28}});
   await waitStatus('선택한 구역만 인식해요.');
-  await dialog.getByRole('button', {name: '손글씨·수식 인식'}).click();
+  await run.click();
   await page.waitForFunction(expected => document.querySelector('[data-doc=editor]').value === expected, pageDraft);
   await dialog.getByRole('button', {name: '수식 미리보기'}).click();
   await dialog.locator('[data-doc="preview-output"] .katex').waitFor();
@@ -199,18 +217,20 @@ try {
   assert.deepEqual(note.board.sourceBlocks.map(block => [block.page, block.body]), [[1, 'PAGE로 고친 글자'], [2, '수식 $y=x^2$']]);
   assert.ok(visionBytes > 0);
   assert.ok(visionShape[0] > visionShape[1] * 2 && visionShape[0] > 1000, 'Vision receives a fresh high-resolution crop, not the full page.');
-  await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
-  await dialog.getByRole('button', {name: '범위 변환'}).click();
+  await setMode('layout', 'all');
+  await run.click();
   await waitStatus('기존 초안 2쪽 유지');
+  await dialog.getByText('Markdown 내보내기', {exact: true}).click();
   const [exported] = await Promise.all([
     page.waitForEvent('download'),
     dialog.getByRole('button', {name: '문서 Markdown 저장'}).click(),
   ]);
   const markdown = await readFile(await exported.path(), 'utf8');
   assert.match(markdown, /^## 1쪽\n\nPAGE로 고친 글자\n\n## 2쪽\n\n수식 \$y=x\^2\$/);
-  await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
-  await dialog.getByRole('button', {name: '배치 자동 전사', exact: true}).click();
-  await waitStatus('배치 전사 초안을 만들었어요.');
+  await setMode('layout');
+  await run.click();
+  await waitStatus('AI가 글·수식 초안을 만들었어요.');
+  assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'AI 전사 적용');
   assert.equal(layoutRequests, 1);
   const layoutMath = dialog.locator('.doc-layout-math');
   const layoutFigure = dialog.locator('.doc-layout-figure');
@@ -230,6 +250,14 @@ try {
   const stored = note.board.documentLayout.pages[2];
   assert.equal(stored.find(block => block.kind === 'math').body, 'P_2(x)=\\frac{3x^2-1}{2}');
   assert.equal(stored.find(block => block.kind === 'figure').drawing.elements[0].type, 'arrow');
+  if (origin === fixture) {
+    rejectLayoutRequest = layoutRequests + 1;
+    await run.click();
+    await waitStatus('기존 초안을 유지했어요.');
+    assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'AI 전사 실패');
+    assert.ok(await layoutFigure.locator('img').count());
+    assert.ok(!await dialog.getByRole('button', {name: '이 쪽 저장'}).isEnabled());
+  }
   await dialog.getByRole('button', {name: '닫기', exact: true}).click();
   await page.reload();
   await page.getByRole('button', {name: '문서 전사', exact: true}).click();
@@ -245,12 +273,12 @@ try {
     rejectLayoutRequest = layoutRequests + 2;
     await page.reload();
     await page.getByRole('button', {name: '문서 전사', exact: true}).click();
-    await dialog.getByText('여러 쪽 읽기', {exact: true}).click();
-    await dialog.locator('[data-doc=method]').selectOption('layout');
+    await setMode('layout', 'range');
     await dialog.locator('[data-doc=first]').fill('1');
     await dialog.locator('[data-doc=last]').fill('2');
-    await dialog.getByRole('button', {name: '범위 변환'}).click();
-    await waitStatus('초안 2쪽 · 모델 전사 1쪽 · 원본 배치만 적용 2쪽');
+    await run.click();
+    await waitStatus('초안 2쪽 · AI 전사 1쪽 · 원본 배치만 2쪽');
+    assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'AI 전사 실패');
     assert.equal(layoutRequests, rejectLayoutRequest);
     assert.ok(await dialog.locator('.doc-layout-figure canvas').count());
   }

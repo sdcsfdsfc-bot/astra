@@ -20,10 +20,10 @@ function blockImage(original, rect) {
   return image;
 }
 
-export function createLayoutEditor({root, original, showSource, onChange, readBlock, editDrawing, canRecognize, signal}) {
+export function createLayoutEditor({root, original, showSource, onChange, onSelection, readBlock, editDrawing, signal}) {
   const field = name => root.querySelector('[data-layout="' + name + '"]');
   const paper = field('paper'), choices = field('blocks'), form = field('properties');
-  const kind = field('kind'), body = field('body'), reader = field('read'), draw = field('draw');
+  const kind = field('kind'), body = field('body'), draw = field('draw');
   const prev = field('earlier'), next = field('later'), remove = field('remove');
   const region = field('add'), coords = ['x', 'y', 'w', 'h'].map(name => field(name));
   let blocks = [], active, busy = false, crop, drag;
@@ -42,7 +42,6 @@ export function createLayoutEditor({root, original, showSource, onChange, readBl
     body.value = block.body;
     body.placeholder = block.kind === 'math' ? 'LaTeX 수식 입력' : block.kind === 'figure' ? '그림 설명' : '원본을 보고 글을 입력하세요.';
     region.disabled = !crop || busy || blocks.length >= layoutLimit;
-    reader.disabled = busy || !canRecognize || block.kind === 'figure';
     draw.hidden = !editDrawing || block.kind !== 'figure';
     draw.textContent = block.drawing ? '선과 점 수정' : '편집 가능한 선으로';
     prev.disabled = busy || blocks[0] === block;
@@ -55,6 +54,7 @@ export function createLayoutEditor({root, original, showSource, onChange, readBl
     active = id;
     for (const element of paper.children) element.setAttribute('aria-pressed', String(element.dataset.block === id));
     showProperties();
+    onSelection();
     if (focus) {
       form.scrollIntoView({block: 'nearest'});
       body.focus({preventScroll: true});
@@ -182,25 +182,17 @@ export function createLayoutEditor({root, original, showSource, onChange, readBl
     commit([...blocks, {id: active, kind: 'ink', rect: {...crop}, source: {...crop}, body: ''}]);
     select(active, true);
   });
-  listen(reader, 'click', async () => {
+  async function recognizeSelected() {
     const block = current();
-    if (!block || busy || !canRecognize) return;
-    if (block.body && !window.confirm('이 블록을 새 전사 초안으로 바꿀까요?')) return;
-    field('status').textContent = '이 원본 구역을 읽는 중…';
-    try {
-      const value = await readBlock(block.source);
-      if (signal.aborted || !blocks.some(item => item.id === block.id)) return;
-      if (!value) {
-        field('status').textContent = '전사 초안을 받지 못했어요. 원본 구역을 확인하고 다시 시도해 주세요.';
-        return;
-      }
-      const math = block.kind === 'math' || /^\s*\$\$[\s\S]*\$\$\s*$/.test(value);
-      changeBlock(block, {kind: math ? 'math' : 'text', body: (math ? window.AstraMarkup.mathSource(value) : value).slice(0, 4000)});
-      field('status').textContent = '이 구역의 전사 초안을 넣었어요.';
-    } catch (error) {
-      if (!signal.aborted) field('status').textContent = error.message;
-    }
-  });
+    if (!block || block.kind === 'figure') return false;
+    if (block.body && !window.confirm('이 블록을 새 전사 내용으로 바꿀까요?')) return false;
+    const value = await readBlock(block.source);
+    if (signal.aborted || !blocks.some(item => item.id === block.id)) return false;
+    if (!value?.trim()) throw new Error('이 구역의 전사 결과가 비어 있어요.');
+    const math = block.kind === 'math' || /^\s*\$\$[\s\S]*\$\$\s*$/.test(value);
+    changeBlock(block, {kind: math ? 'math' : 'text', body: (math ? window.AstraMarkup.mathSource(value) : value).slice(0, 4000)});
+    return true;
+  }
   listen(draw, 'click', async () => {
     const block = current();
     if (busy || block?.kind !== 'figure' || !editDrawing) return;
@@ -212,6 +204,11 @@ export function createLayoutEditor({root, original, showSource, onChange, readBl
   });
 
   return {
+    recognizeSelected,
+    hasReadableSelection() {
+      const block = current();
+      return Boolean(block && block.kind !== 'figure');
+    },
     show(value) {
       active = undefined;
       blocks = value;

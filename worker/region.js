@@ -98,6 +98,23 @@ function bareMath(text) {
   return result;
 }
 
+async function transcriptionError(provider, response) {
+  const generic = 'AI 전사 응답을 받지 못했어요. 모델 연결과 사용량을 확인해 주세요.';
+  if (new URL(provider.url).hostname !== 'ai-gateway.vercel.sh') return generic;
+  if (response.status === 401) return 'Vercel AI Gateway 키가 유효하지 않아요. Astra의 환경 변수를 확인해 주세요.';
+  if (response.status === 429) return 'Vercel AI Gateway 요청 한도에 도달했어요. 잠시 후 다시 시도해 주세요.';
+  if (response.status !== 402 && response.status !== 403) return generic;
+  const payload = await response.json().catch(() => null);
+  const error = payload?.error;
+  const codes = [error?.type, error?.code, payload?.type, payload?.code];
+  if (response.status === 403 && codes.includes('customer_verification_required')) {
+    return 'Vercel AI Gateway에서 결제수단 확인을 완료해야 무료 AI 전사를 쓸 수 있어요.';
+  }
+  if (response.status === 402) return codes.includes('quota_for_entity_exceeded')
+    ? 'Vercel AI Gateway의 사용 예산 한도에 도달했어요.' : 'Vercel AI Gateway의 크레딧 잔액을 확인해 주세요.';
+  return generic;
+}
+
 export async function requestTranscription(env, {image, kind}, send = fetch) {
   const prompt = kind ? CROP_PROMPTS[kind] : TRANSCRIBE;
   const provider = transcriptionProvider(env);
@@ -121,7 +138,7 @@ export async function requestTranscription(env, {image, kind}, send = fetch) {
   } catch {
     return fail(502, 'AI 연결에 실패했어요. 다시 시도해 주세요.');
   }
-  if (!answer.ok) return fail(502, 'AI에서 전사 결과를 받지 못했어요. 연결 설정과 사용량을 확인해 주세요.');
+  if (!answer.ok) return fail(502, await transcriptionError(provider, answer));
   const data = await answer.json().catch(() => null);
   const choice = data?.choices?.[0];
   if (data?.status === 'incomplete' || choice?.finish_reason === 'length') {

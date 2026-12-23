@@ -219,6 +219,11 @@ async function openDocumentEditor(initialPage=1){
         if (layout) {
           const prior = note.board.documentLayout?.source === attachment.url ? note.board.documentLayout.pages : {};
           nextBoard.documentLayout = {source: attachment.url, pages: {...prior, [page]: layout}};
+        } else if (nextBoard.documentLayout?.source === attachment.url && nextBoard.documentLayout.pages[page]) {
+          const pages = {...nextBoard.documentLayout.pages};
+          delete pages[page];
+          if (Object.keys(pages).length) nextBoard.documentLayout = {source: attachment.url, pages};
+          else delete nextBoard.documentLayout;
         }
         if (retained.length > 100 || JSON.stringify(nextBoard).length > 750000) {
           throw new Error('이 노트의 구역이 가득 찼어요. Markdown으로 저장하거나 문서를 노트에 나눠 넣어 주세요.');
