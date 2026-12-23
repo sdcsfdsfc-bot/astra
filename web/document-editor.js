@@ -411,8 +411,11 @@ export async function openDocument({dialog, attachment, title, initialPage, save
   });
   listen(pick, 'click', () => {
     if (regions.delete(page) || picking) {
+      target.value = 'page';
+      method.value = 'layout';
       stopPicking();
       placeRegion();
+      refresh();
       setMessage('이 쪽 전체를 인식해요.');
       return;
     }
@@ -456,7 +459,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     regions.set(page, region);
     stopPicking();
     placeRegion();
-    pick.setAttribute('aria-pressed', 'true');
+    refresh();
     setMessage('선택한 구역만 인식해요. 구역을 다시 누르면 전체 쪽을 선택해요.');
   });
   async function readPrinted(crop) {
