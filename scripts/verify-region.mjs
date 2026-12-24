@@ -237,6 +237,10 @@ test('PaddleOCR failures do not use another provider or disclose upstream detail
   const failure = (await rejected.json()).error;
   assert.match(failure, /서버 토큰/);
   assert.doesNotMatch(failure, /private upstream detail/);
+  state.upstreamError = {status: 503, body: {errorMsg: 'private upstream detail'}};
+  const unavailable = await call(notes + '/transcribe', crop('layout', PNG_CROP));
+  assert.equal(unavailable.status, 502);
+  assert.match((await unavailable.json()).error, /HTTP 503/);
   delete state.upstreamError;
   state.response = {errorCode: 0, result: {layoutParsingResults: []}};
   assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 502);
@@ -244,7 +248,7 @@ test('PaddleOCR failures do not use another provider or disclose upstream detail
   assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 422);
   env.ASTRA_PADDLE_OCR_API_KEY = '';
   assert.equal((await call(notes + '/transcribe', crop('layout', PNG_CROP))).status, 403);
-  assert.equal(requests.length, 3);
+  assert.equal(requests.length, 4);
 });
 
 test('Gateway card verification failures have an actionable message and keep the session', async t => {

@@ -506,6 +506,20 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     refresh();
   }
 
+  async function savePageDraft() {
+    const body = currentText().trim();
+    if (!body) throw new Error('저장할 글을 입력해 주세요.');
+    const lines = (references.get(page) || []).filter(({text}) => text.length <= 1000 && body.includes(text)).slice(0, 240);
+    const layout = layouts.get(page);
+    await apply(page, pageSections(body), lines, layout);
+    if (signal.aborted) return;
+    drafts.set(page, body);
+    savedPages.set(page, body);
+    if (layout) savedLayouts.set(page, layout);
+    else savedLayouts.delete(page);
+    editor.value = body;
+  }
+
   async function transcribePage(mode, crop) {
     if (mode === 'layout') {
       setMessage('원본에서 글과 그림의 위치를 찾는 중…');
@@ -516,12 +530,22 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       const pending = blocks.filter(block => block.kind === 'ink').length;
       const detail = pending ? ' 판독 대기 ' + pending + '곳은 원본으로 남겼어요.' : '';
       if (recognized && model === 'PaddleOCR-VL-1.8') {
-        showOutcome('model', 'PaddleOCR 전사 적용', 'PaddleOCR-VL-1.8로 글·수식 초안을 만들었어요.' + detail);
+        setMessage('PaddleOCR 전사를 노트에 저장하는 중…');
+        try {
+          await savePageDraft();
+          if (signal.aborted) return;
+          showOutcome('model', 'PaddleOCR 전사 적용', page + '쪽 PaddleOCR 전사를 노트에 자동 저장했어요.' + detail);
+          return {recognized, saved: true};
+        } catch (error) {
+          if (signal.aborted) return;
+          showOutcome('save-error', '전사 완료 · 저장 실패', error.message + ' 전사 초안은 이 화면에 있어요.');
+          return {recognized, saveFailed: true};
+        }
       } else if (recognized) showOutcome('model', 'AI 전사 적용', 'AI가 글·수식 초안을 만들었어요.' + detail);
       else if (issue) showOutcome('error', 'AI 전사 실패', issue + (keepDraft
         ? ' 기존 초안을 유지했어요.' : ' 원본 배치만 표시했어요.' + detail));
       else showOutcome('local', '원본 배치만', '원본 배치를 표시했어요. 손글씨·수식 자동 전사에는 AI 연결이 필요해요.');
-      return;
+      return {recognized};
     }
 
     const layout = crop ? layouts.get(page) : undefined;
@@ -567,8 +591,7 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     }
     const mode = method.value;
     const usesModel = canRecognize && ['layout', 'vision'].includes(mode);
-    if (usesModel && !window.confirm('선택한 범위의 쪽 이미지를 AI에 한 장씩 보내 전사할까요?')) return;
-    let converted = 0, skipped = 0, recognized = 0;
+    let converted = 0, skipped = 0, recognized = 0, saved = 0;
     const unread = [], localPages = [];
     let providerIssue;
     batching = true;
@@ -581,15 +604,17 @@ export async function openDocument({dialog, attachment, title, initialPage, save
           await showPage(index);
           if (signal.aborted) break;
           setMessage(index + '쪽을 읽는 중… (마지막 ' + until + '쪽)');
-          await transcribePage(mode);
+          const result = await transcribePage(mode);
           if (signal.aborted) break;
           const outcome = outcomes.get(index);
-          if (outcome?.state === 'model') recognized++;
-          else if (outcome?.state === 'error') providerIssue ??= outcome.message;
+          if (outcome?.state === 'model' || result?.recognized) recognized++;
+          if (result?.saved) saved++;
+          if (outcome?.state === 'error' || outcome?.state === 'save-error') providerIssue ??= outcome.message;
           if (currentText().trim() || layouts.has(index)) {
             converted++;
-            if (mode === 'layout' && outcome?.state !== 'model') localPages.push(index);
+            if (mode === 'layout' && !result?.recognized) localPages.push(index);
           } else unread.push(index);
+          if (result?.saveFailed) break;
         } catch {
           if (!signal.aborted) unread.push(index);
         }
@@ -598,8 +623,9 @@ export async function openDocument({dialog, attachment, title, initialPage, save
       batching = false;
     }
     if (!signal.aborted) {
-      setMessage((stopRequested ? '중단했어요. ' : '') + '초안 ' + converted + '쪽'
+      setMessage((stopRequested ? '중단했어요. ' : '') + '전사 결과 ' + converted + '쪽'
         + (usesModel ? ' · AI 전사 ' + recognized + '쪽' : '')
+        + (saved ? ' · 자동 저장 ' + saved + '쪽' : '')
         + (localPages.length ? ' · 원본 배치만 ' + localPages.join(', ') + '쪽' : '')
         + (skipped ? ' · 기존 초안 ' + skipped + '쪽 유지' : '')
         + (unread.length ? ' · 판독 결과 없음 ' + unread.join(', ') + '쪽' : '') + '.'
@@ -615,16 +641,12 @@ export async function openDocument({dialog, attachment, title, initialPage, save
     replaceText(body, 'eScriptorium에서 전사한 줄을 읽었어요.', lines);
   }));
   listen(confirm, 'click', () => work(async () => {
-    const body = currentText().trim();
-    if (!body) throw new Error('저장할 글을 입력해 주세요.');
-    const lines = (references.get(page) || []).filter(({text}) => text.length <= 1000 && body.includes(text)).slice(0, 240);
-    await apply(page, pageSections(body), lines, layouts.get(page));
-    if (signal.aborted) return;
-    drafts.set(page, body);
-    savedPages.set(page, body);
-    if (layouts.has(page)) savedLayouts.set(page, layouts.get(page));
-    editor.value = body;
-    setMessage(page + '쪽 전사를 노트에 저장했어요.');
+    await savePageDraft();
+    if (!signal.aborted) {
+      if (outcomes.get(page)?.state === 'save-error') {
+        showOutcome('model', 'PaddleOCR 전사 적용', page + '쪽 전사를 노트에 저장했어요.');
+      } else setMessage(page + '쪽 전사를 노트에 저장했어요.');
+    }
   }));
 
   try {
