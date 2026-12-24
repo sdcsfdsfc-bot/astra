@@ -11,7 +11,7 @@ paddlex --install serving
 paddlex --serve --pipeline PaddleOCR-VL-1.8 --host 127.0.0.1 --port 8080
 ```
 
-첫 실행 때 모델 파일을 내려받습니다. 지원되는 NVIDIA GPU가 있으면 GPU 설정을 사용하세요. Astra의 배포 요청은 모델이 약 70초 안에 응답해야 하므로, CPU로 시험할 때는 아래의 로컬 PDF 검사부터 실행하세요.
+첫 실행 때 모델 파일을 내려받습니다. 지원되는 NVIDIA GPU가 있으면 GPU용 PaddlePaddle 환경에서 `--device gpu:0`를 지정해 실행하세요. Astra는 PaddleOCR 응답을 쪽당 최대 240초 기다립니다. CPU에서 한 쪽이 이보다 오래 걸리면 아래의 로컬 PDF 검사에서 처리 시간을 확인하세요.
 
 ## 2. Vercel 사이트에 연결
 
