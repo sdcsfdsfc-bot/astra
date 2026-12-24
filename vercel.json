@@ -5,7 +5,7 @@
   "outputDirectory": "dist/vercel",
   "functions": {
     "api/astra.js": {
-      "maxDuration": 90,
+      "maxDuration": 270,
       "includeFiles": "web/assets/frobenius*"
     },
     "api/figure_extract.py": {

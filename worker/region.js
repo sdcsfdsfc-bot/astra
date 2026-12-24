@@ -3,6 +3,7 @@ import {layoutLimit, layoutRect, parseLayoutResponse} from './layout.js';
 const MAX_REGION_BYTES = 2_000_000;
 const CROP_TYPES = new Set(['image/png', 'image/jpeg']);
 const PADDLE_MODEL = 'PaddleOCR-VL-1.8';
+const PADDLE_TIMEOUT_MS = 240_000;
 const PADDLE_FORMULAS = new Set(['formula', 'display_formula', 'inline_formula', 'equation']);
 const PADDLE_FIGURES = new Set(['image', 'figure', 'chart', 'table', 'seal', 'header_image', 'footer_image']);
 const TRANSCRIBE = '한국어로 이 손필기를 원문의 순서대로 전사해 주세요. 제목과 본문은 Markdown, 인라인 수식은 $...$, 독립 수식은 $$...$$ LaTeX로 쓰세요. 풀이 줄과 부호, 첨자를 보존하세요. 불명확한 곳에는 [판독 확인]을 적으세요. 추가 설명에는 [보충]을 붙이세요. Markdown을 코드 펜스로 감싸지 마세요.';
@@ -146,11 +147,11 @@ async function requestPaddleTranscription(provider, {image, kind}, send) {
         layoutShapeMode: 'rect', formatBlockContent: false, returnMarkdownImages: false, visualize: false,
       }),
       redirect: 'error',
-      signal: AbortSignal.timeout(70000),
+      signal: AbortSignal.timeout(PADDLE_TIMEOUT_MS),
     });
   } catch (error) {
     if (error?.name === 'TimeoutError') {
-      return fail(504, 'PaddleOCR 응답에 70초가 넘게 걸렸어요. PC에서 모델이 사용하는 장치를 확인해 주세요.');
+      return fail(504, 'PaddleOCR 응답이 ' + PADDLE_TIMEOUT_MS / 1000 + '초 안에 오지 않았어요. PC에서 모델이 사용하는 장치를 확인해 주세요.');
     }
     return fail(502, 'PaddleOCR 서버에 연결하지 못했어요. 서버가 실행 중인지 확인해 주세요.');
   }

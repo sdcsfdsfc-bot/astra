@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {test} from 'node:test';
 import {handle} from '../api/astra.js';
 import cloudflare from '../worker/index.js';
+import {requestTranscription} from '../worker/region.js';
 
 const HOST = 'https://astra.example';
 const OWNER = '51000000-0000-4000-8000-000000000001';
@@ -226,6 +227,20 @@ test('PaddleOCR reads a selected formula directly and returns bare LaTeX', async
   assert.deepEqual(await answer.json(), {model: 'PaddleOCR-VL-1.8', body: 'y=-x'});
   assert.equal(requests[0].useLayoutDetection, false);
   assert.equal(requests[0].promptLabel, 'formula');
+});
+
+test('PaddleOCR reports its longer timeout within the Vercel function duration', async t => {
+  const config = JSON.parse(await readFile(new URL('../vercel.json', import.meta.url), 'utf8'));
+  const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal);
+  const image = 'data:image/png;base64,' + PNG_CROP.toString('base64');
+  const reply = await requestTranscription(PADDLE, {image, kind: 'layout'}, async () => {
+    throw new DOMException('Fixture timeout', 'TimeoutError');
+  });
+  const budget = timeout.mock.calls[0].arguments[0];
+  assert.equal(budget, 240_000);
+  assert.ok(config.functions['api/astra.js'].maxDuration > budget / 1000);
+  assert.equal(reply.status, 504);
+  assert.match((await reply.json()).error, /240초/);
 });
 
 test('PaddleOCR failures do not use another provider or disclose upstream details', async t => {
