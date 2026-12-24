@@ -24,6 +24,7 @@ let visionBytes = 0;
 let visionShape;
 let layoutRequests = 0;
 let rejectLayoutRequest = 0;
+let rejectNextSave = false;
 
 function jpegShape(image) {
   for (let offset = 2; offset + 8 < image.length;) {
@@ -81,6 +82,10 @@ const server = createServer(async (request, response) => {
       assert.equal(request.headers['x-astra-account'], account.id);
       const body = JSON.parse(await bytes(request));
       assert.equal(body.revision, note.revision);
+      if (rejectNextSave) {
+        rejectNextSave = false;
+        return send({error: 'Save unavailable'}, 'application/json', 503);
+      }
       note.board = body.board;
       note.revision++;
       return send(note);
@@ -135,7 +140,7 @@ try {
     let ready = false;
     for (let i = 0; i < 36; i++) {
       const result = await fetch(origin + '/document-editor.js', {cache: 'no-store', signal: AbortSignal.timeout(6000)}).catch(() => null);
-      if (result?.ok && (await result.text()).includes('PaddleOCR 전사 적용')) { ready = true; break; }
+      if (result?.ok && (await result.text()).includes('PaddleOCR 전사를 노트에 자동 저장했어요.')) { ready = true; break; }
       await delay(5000);
     }
     assert.ok(ready, 'The new layout editor was not served by the production domain.');
@@ -231,9 +236,11 @@ try {
   assert.match(markdown, /^## 1쪽\n\nPAGE로 고친 글자\n\n## 2쪽\n\n수식 \$y=x\^2\$/);
   await setMode('layout');
   await run.click();
-  await waitStatus('PaddleOCR-VL-1.8로 글·수식 초안을 만들었어요.');
+  await waitStatus('2쪽 PaddleOCR 전사를 노트에 자동 저장했어요.');
   assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'PaddleOCR 전사 적용');
   assert.equal(layoutRequests, 1);
+  assert.equal(note.board.documentLayout.pages[2].find(block => block.kind === 'math').body, 'P_2(x)=x^2');
+  assert.ok(!await dialog.getByRole('button', {name: '이 쪽 저장'}).isEnabled());
   const layoutMath = dialog.locator('.doc-layout-math');
   const layoutFigure = dialog.locator('.doc-layout-figure');
   await layoutMath.locator('.katex').waitFor();
@@ -279,10 +286,22 @@ try {
     await dialog.locator('[data-doc=first]').fill('1');
     await dialog.locator('[data-doc=last]').fill('2');
     await run.click();
-    await waitStatus('초안 2쪽 · AI 전사 1쪽 · 원본 배치만 2쪽');
+    await waitStatus('전사 결과 2쪽 · AI 전사 1쪽 · 자동 저장 1쪽 · 원본 배치만 2쪽');
     assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), 'AI 전사 실패');
     assert.equal(layoutRequests, rejectLayoutRequest);
     assert.ok(await dialog.locator('.doc-layout-figure canvas').count());
+    assert.deepEqual(Object.keys(note.board.documentLayout.pages), ['1']);
+
+    rejectNextSave = true;
+    await setMode('layout');
+    await run.click();
+    await waitStatus('전사 초안은 이 화면에 있어요.');
+    assert.equal(await dialog.locator('[data-doc=model-state]').textContent(), '전사 완료 · 저장 실패');
+    assert.equal(await dialog.locator('.doc-layout-math').count(), 1);
+    assert.deepEqual(Object.keys(note.board.documentLayout.pages), ['1']);
+    await dialog.getByRole('button', {name: '이 쪽 저장'}).click();
+    await waitStatus('2쪽 전사를 노트에 저장했어요.');
+    assert.deepEqual(Object.keys(note.board.documentLayout.pages), ['1', '2']);
   }
   assert.deepEqual(errors, []);
   console.log('Document editor verified at ' + origin + ' for PDF compression, layout math and figures, Excalidraw, reloading, browser OCR and Markdown export.');

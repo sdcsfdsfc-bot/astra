@@ -148,13 +148,18 @@ async function requestPaddleTranscription(provider, {image, kind}, send) {
       redirect: 'error',
       signal: AbortSignal.timeout(70000),
     });
-  } catch {
+  } catch (error) {
+    if (error?.name === 'TimeoutError') {
+      return fail(504, 'PaddleOCR 응답에 70초가 넘게 걸렸어요. PC에서 모델이 사용하는 장치를 확인해 주세요.');
+    }
     return fail(502, 'PaddleOCR 서버에 연결하지 못했어요. 서버가 실행 중인지 확인해 주세요.');
   }
   if (answer.status === 401 || answer.status === 403) {
     return fail(502, 'PaddleOCR 서버가 인증을 거부했어요. Vercel의 서버 토큰을 확인해 주세요.');
   }
-  if (!answer.ok) return fail(502, 'PaddleOCR 서버가 전사에 실패했어요. 서버 상태를 확인해 주세요.');
+  if (!answer.ok) {
+    return fail(502, 'PaddleOCR 전사 요청이 실패했어요 (HTTP ' + answer.status + '). PC의 PaddleOCR와 ngrok 창을 확인해 주세요.');
+  }
   const result = paddlePage(await answer.json().catch(() => null));
   if (!result) return fail(502, 'PaddleOCR 응답을 읽지 못했어요. 1.8 레이아웃 서버인지 확인해 주세요.');
   if (kind === 'layout') {

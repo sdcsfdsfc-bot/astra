@@ -1,6 +1,6 @@
 # PaddleOCR-VL-1.8로 문서 전사
 
-Astra는 전사할 PDF 페이지를 이미지 한 장으로 만들어 PaddleX의 `/layout-parsing`으로 보냅니다. **PP-DocLayoutV4**가 영역을 잡고 **PaddleOCR-VL-1.8**이 글과 수식을 읽습니다. Astra에서 글과 LaTeX를 편집할 수 있고, 표·그래프·그림은 원본 이미지의 해당 구역으로 열립니다. PaddleOCR 서버를 연결하면 기존 **문서 전사 → 전사하기**에서 **PaddleOCR 전사 적용**이 표시됩니다.
+Astra는 전사할 PDF 페이지를 이미지 한 장으로 만들어 PaddleX의 `/layout-parsing`으로 보냅니다. **PP-DocLayoutV4**가 영역을 잡고 **PaddleOCR-VL-1.8**이 글과 수식을 읽습니다. Astra에서 글과 LaTeX를 편집할 수 있고, 표·그래프·그림은 원본 이미지의 해당 구역으로 열립니다. **문서 전사 → 전사하기**에서 페이지 전사와 저장이 끝나면 **PaddleOCR 전사 적용**이 표시됩니다. 저장 요청에 실패하면 결과를 화면에 남기고 **이 쪽 저장**으로 다시 저장할 수 있습니다.
 
 ## 1. 모델 서버 시작
 
